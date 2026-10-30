@@ -20,6 +20,24 @@ public sealed class ToolDescriptor
         string requiredPolicy,
         bool requiresApproval,
         int timeoutSeconds)
+        : this(name, pluginId, description, argumentSchema, implementationType, implementationMethod,
+            operationKind, requiredPolicy, requiresApproval, timeoutSeconds, category: null)
+    {
+    }
+
+    /// <summary>Creates a descriptor with an explicit routing category.</summary>
+    public ToolDescriptor(
+        string name,
+        string pluginId,
+        string description,
+        JsonElement argumentSchema,
+        Type implementationType,
+        MethodInfo implementationMethod,
+        ToolOperationKind operationKind,
+        string requiredPolicy,
+        bool requiresApproval,
+        int timeoutSeconds,
+        string? category)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
@@ -28,6 +46,10 @@ public sealed class ToolDescriptor
         ArgumentNullException.ThrowIfNull(implementationMethod);
         ArgumentException.ThrowIfNullOrWhiteSpace(requiredPolicy);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutSeconds);
+        if (category is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(category);
+        }
 
         Name = name;
         PluginId = pluginId;
@@ -39,6 +61,7 @@ public sealed class ToolDescriptor
         RequiredPolicy = requiredPolicy;
         RequiresApproval = requiresApproval;
         TimeoutSeconds = timeoutSeconds;
+        Category = category;
     }
 
     /// <summary>Gets the globally unique stable tool name exposed to the model.</summary>
@@ -70,4 +93,7 @@ public sealed class ToolDescriptor
 
     /// <summary>Gets the maximum requested execution time, before the host policy is applied.</summary>
     public int TimeoutSeconds { get; }
+
+    /// <summary>Gets the tool's routing category, or null to use its plugin's declared categories.</summary>
+    public string? Category { get; }
 }

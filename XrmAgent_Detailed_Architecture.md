@@ -56,6 +56,7 @@ The initial design targets:
 9. **Routing is not authorization.** Recheck permissions immediately before every tool invocation.
 10. **An existing XrmToolBox UI plugin is not automatically reusable.** Extract reusable business logic from desktop/UI dependencies into services before exposing it through this API.
 11. **A provider's advertised context window is not a host budget.** Configure a conservative 128K-token active prompt window, reserve output tokens, and validate both values against the selected model's actual supported context capacity. Do not assume every current or future provider supports 1M tokens.
+12. **Message roles and response content types are separate contracts.** `Assistant` identifies the speaker; thinking summaries, answer text, refusals, and tool calls identify the content. Preserve typed content through runtime output, streaming, and persistence instead of adding each response type to `ConversationMessageRole`. See section 5.6.1.
 
 All file names, signatures, interfaces, and policies below are proposed application design unless explicitly identified as framework APIs. Signatures are design contracts, not a complete compilable implementation. Pin and test SDK/package versions before implementing the adapters.
 
@@ -106,7 +107,7 @@ Every named `XrmAgent.*` project below is a separate `.csproj`. Other directorie
 
 ```text
 XrmAgent/
-|-- XrmAgent.sln
+|-- XrmAgent.slnx
 |-- global.json
 |-- Directory.Build.props
 |-- Directory.Packages.props
@@ -156,8 +157,20 @@ XrmAgent/
 |   |   |   |-- ToolInvocation.cs
 |   |   |   |-- ToolResult.cs
 |   |   |   |-- ToolSelection.cs
-|   |   |   |-- ExecutionContext.cs
+|   |   |   |-- PluginExecutionContext.cs
 |   |   |   |-- ConversationRecord.cs
+|   |   |   |-- ConversationMessage.cs
+|   |   |   |-- ConversationMessageRole.cs
+|   |   |   |-- ConversationContentKind.cs
+|   |   |   |-- ConversationContentPart.cs
+|   |   |   |-- AssistantOutputMessage.cs
+|   |   |   |-- AssistantRuntimeRequest.cs
+|   |   |   |-- AssistantRuntimeResult.cs
+|   |   |   |-- AssistantRuntimeEvent.cs
+|   |   |   |-- ConversationSummary.cs
+|   |   |   |-- ConversationPage.cs
+|   |   |   |-- ConversationHistoryPage.cs
+|   |   |   |-- ToolExecutionRecord.cs
 |   |   |   `-- ApprovalRequest.cs
 |   |   `-- Exceptions/
 |   |       |-- ToolValidationException.cs
@@ -166,13 +179,19 @@ XrmAgent/
 |   |-- XrmAgent.AgentFramework/
 |   |   |-- Agents/XrmAssistantService.cs
 |   |   |-- Agents/AgentFactory.cs
+|   |   |-- Runtime/AgentFrameworkAssistantRuntime.cs
 |   |   |-- Tools/AgentToolAdapter.cs
 |   |   |-- Tools/ToolExecutionPipeline.cs
+|   |   |-- Tools/ToolExecutionBudget.cs
 |   |   |-- Tools/ToolArgumentValidator.cs
 |   |   |-- Tools/ToolResultSanitizer.cs
 |   |   |-- Conversations/ConversationService.cs
+|   |   |-- Conversations/ConversationContextWindowBuilder.cs
+|   |   |-- Conversations/ConversationContextWindow.cs
+|   |   |-- Conversations/ConversationTurnState.cs
 |   |   |-- Conversations/SessionSerializer.cs
 |   |   |-- Options/AgentOptions.cs
+|   |   |-- Options/ConversationContextOptions.cs
 |   |   |-- Prompts/XrmAssistantInstructions.md
 |   |   `-- DependencyInjection.cs
 |   |
@@ -180,6 +199,7 @@ XrmAgent/
 |   |   |-- ToolRouter.cs
 |   |   |-- PluginScorer.cs
 |   |   |-- ToolSelectionPolicy.cs
+|   |   |-- ToolRoutingCandidate.cs
 |   |   |-- Options/ToolRoutingOptions.cs
 |   |   `-- DependencyInjection.cs
 |   |
@@ -241,6 +261,8 @@ XrmAgent/
 ```
 
 ### Repository-level files
+
+This tree describes the target layout. The current checkout uses `XrmAgent.slnx`, keeps projects at the repository root, and uses `Tests/`; no move into `src/` is required for the architecture. `global.json`, `Directory.Build.props`, and `Directory.Packages.props` are still proposed. Response-content models and the concrete runtime adapter added above are required additions, not existing implementations.
 
 - `global.json`: pins the supported .NET SDK selected by the team.
 - `Directory.Build.props`: common nullable, analyzer, and build settings.
@@ -315,13 +337,20 @@ public interface IToolRouter
 {
     Task<ToolSelection> SelectAsync(
         string message,
-        ExecutionContext context,
+        PluginExecutionContext context,
         IReadOnlyList<string> previousToolNames,
+        CancellationToken cancellationToken);
+
+    Task<ToolSelection> SelectAsync(
+        string message,
+        PluginExecutionContext context,
+        IReadOnlyList<string> previousToolNames,
+        IReadOnlyList<string> pluginHints,
         CancellationToken cancellationToken);
 }
 ```
 
-`SelectAsync` filters unauthorized definitions, ranks relevant tools, preserves necessary multi-turn context, and returns a bounded selection plus internal selection reasons. It does not execute tools.
+`SelectAsync` filters unauthorized definitions, ranks relevant tools, preserves necessary multi-turn context, and returns a bounded selection plus internal selection reasons. It does not execute tools. The original overload supplies no hints; the additional overload accepts explicit plugin IDs as untrusted preferences. Both standard and streaming assistant turns forward the request's hints.
 
 ### 5.4 Invocation contract
 
@@ -341,7 +370,7 @@ public interface IToolInvoker
 
 ### 5.5 Supporting contracts
 
-- `IToolExecutionPipeline.ExecuteAsync(invocation, context, cancellationToken)`: application-level guarded execution boundary. Its AgentFramework implementation invokes `IToolInvoker` only after validation, authorization, approval, idempotency, result sanitization, and audit requirements are applied.
+- `IToolExecutionPipeline.ExecuteAsync(invocation, context, cancellationToken)`: application-level guarded execution boundary. Its AgentFramework implementation validates, authorizes, checks approval, and reserves idempotency before invoking `IToolInvoker`; it sanitizes and audits the outcome afterward.
 - `IAssistantRuntime.RunAsync(...)` / `RunStreamingAsync(...)`: provider-neutral assistant runtime port. Its request carries Core `IAssistantTool` callables—not raw descriptors—so every model-requested tool invocation remains bound to the guarded execution pipeline.
 - `ITextTokenCounter.CountTokens(...)`: provider-verified tokenizer port used for active-context and persisted-transcript accounting.
 - `IToolAuthorizationService.AuthorizeAsync(tool, context, cancellationToken)`: checks plugin entitlement, tool policy, caller, tenant, environment, and operation type. Deny by default.
@@ -352,7 +381,7 @@ public interface IToolInvoker
 - `IConversationStore.LoadHistoryAsync(...)`: returns a bounded, paged transcript only within the conversation's tenant/user/environment boundary.
 - `IConversationStore.TryAcquireTurnLeaseAsync(...)`: acquires an owner-bound exclusive turn lease before model/runtime execution; it prevents concurrent turns from performing side effects against the same session.
 - `IConversationStore.SaveAsync(record, expectedVersion, cancellationToken)`: persists with optimistic concurrency.
-- `IConversationStore.SaveTurnAsync(...)`: atomically appends user/tool/assistant messages, persists provider session state, and enforces the configured transcript-retention limit.
+- `IConversationStore.SaveTurnAsync(...)`: atomically appends ordered messages with typed content, persists provider session state and turn status, and enforces the configured transcript-retention limit. Sequence allocation must remain monotonic after retention removes older entries.
 - `IAuditWriter.WriteAsync(event, cancellationToken)`: records redacted execution evidence.
 - `IIdempotencyStore.TryBeginAsync(...)`: atomically reserves an operation key.
 - `IIdempotencyStore.CompleteAsync(...)`: records the completed outcome for replay.
@@ -364,19 +393,72 @@ public interface IToolInvoker
 | File | Important fields | Purpose |
 |---|---|---|
 | `PluginDescriptor.cs` | Id, version, description, categories, tags | Plugin catalog identity and routing metadata. |
-| `ToolDescriptor.cs` | Name, plugin ID, description, argument schema, implementation type/method, policy, timeout, operation kind | Separates model-visible schema from internal execution metadata. |
+| `ToolDescriptor.cs` | Name, plugin ID, category, description, argument schema, implementation type/method, policy, timeout, operation kind | Separates model-visible schema from internal execution metadata. The original constructor remains available; the additional constructor accepts an optional category value. |
 | `ToolInvocation.cs` | Invocation ID, tool name, arguments, conversation ID, idempotency key | Represents a requested execution. Trusted context is supplied separately. |
 | `ToolResult.cs` | Status, data, safe error code, continuation token, truncated flag | Bounded structured result; no raw exceptions or credentials. |
 | `ToolSelection.cs` | Selected tool names, reasons, fallback flag | Captures routing output and diagnostics. |
-| `ExecutionContext.cs` | Tenant ID, caller ID, environment ID, correlation ID, effective policies | Immutable server-derived execution boundary. |
-| `ConversationRecord.cs` | Owner, environment, serialized session, rolling summary, metadata, schema/concurrency versions | Persists conversation state without sharing mutable sessions across users. |
-| `ConversationMessage.cs` | Sequence, role, content, timestamp, tokenizer-specific token count | Immutable persisted transcript entry. |
+| `PluginExecutionContext.cs` | Tenant ID, caller ID, environment ID, correlation ID, effective policies | Immutable server-derived execution boundary. |
+| `ConversationRecord.cs` | Owner, environment, serialized session, rolling summary, metadata, next message sequence, turn status, schema/concurrency versions | Persists conversation state without sharing mutable sessions across users; separates retained counts from sequence allocation. |
+| `ConversationMessage.cs` | Sequence, turn ID, role, ordered content parts, timestamp, tokenizer-specific token count | Immutable persisted transcript entry; preserves response types and turn boundaries. |
+| `ConversationMessageRole.cs` | User, Assistant, Tool; internal System and Developer where supported | Identifies the speaker independently of content type. |
+| `ConversationContentKind.cs` / `ConversationContentPart.cs` | Kind, text or typed payload, tool call ID/name, authorized attachment reference, annotations | Represents thinking summaries, text, tool calls/results, refusals, and supported structured or media content. |
+| `AssistantOutputMessage.cs` | Role, ordered content parts, optional provider message ID and response phase | Carries runtime output before persistence assigns transcript sequences. |
 | `ConversationPage.cs` / `ConversationHistoryPage.cs` | Bounded items, opaque continuation token | Supports loading older sessions and lengthy transcripts without unbounded API responses. |
-| `AssistantRuntimeRequest.cs` / `AssistantRuntimeResult.cs` | Context, selected descriptors, session state, safe output | Keeps the assistant runtime port in Core without referencing AI SDK types. |
-| `ToolExecutionRecord.cs` | Tool name, sanitized result | Retains multi-turn tool context safely with the transcript. |
+| `AssistantRuntimeRequest.cs` / `AssistantRuntimeResult.cs` | Guarded tools, context/output/time budgets, bounded history, opaque session state, ordered output messages, answer projection, completion status | Keeps the assistant runtime port in Core without referencing AI SDK types or losing response semantics. |
+| `AssistantRuntimeEvent.cs` | Event kind, message/part identity, safe typed payload, terminal result | Preserves typed response updates and stream ordering. |
+| `ToolExecutionRecord.cs` | Tool name, call ID, sanitized result, optional approval ID | Correlates multiple calls and exposes a usable approval reference. |
 | `ApprovalRequest.cs` | Invocation hash, owner, expiry, decision, consumed state | Prevents approvals from being reused for different operations. |
 
-Use a namespace alias or a more explicit type name if the custom `ExecutionContext` conflicts with `System.Threading.ExecutionContext`.
+Use the implemented name `PluginExecutionContext` to avoid a collision with `System.Threading.ExecutionContext`. Other references to execution context in this blueprint mean this trusted Core type.
+
+### 5.6.1 Message roles, thinking, and other AI response content
+
+`ConversationMessageRole` answers **who produced the message**. The response model also needs `ConversationContentKind` to answer **what the message contains**. A thinking summary is assistant content; a function request is assistant content; the function's returned result has the tool role. A message may contain several ordered parts.
+
+Proposed contracts preserve the existing numeric role values:
+
+```csharp
+public enum ConversationMessageRole
+{
+    User = 0,
+    Assistant = 1,
+    Tool = 2,
+    System = 3,
+    Developer = 4
+}
+
+public enum ConversationContentKind
+{
+    Text = 0,
+    ThinkingSummary = 1,
+    ToolCall = 2,
+    ToolResult = 3,
+    Refusal = 4,
+    StructuredData = 5,
+    Image = 6,
+    Audio = 7,
+    File = 8
+}
+```
+
+| Role | Content kind | Example and handling |
+|---|---|---|
+| `User` | `Text`, supported attachments | The caller's request and authorized attachment references. |
+| `Assistant` | `ThinkingSummary` | A provider-supplied, displayable reasoning summary, shown separately from the answer. |
+| `Assistant` | `Text` | Answer or progress text. Optional progress/final phase belongs in message metadata. |
+| `Assistant` | `ToolCall` | A named function request with a stable call ID and validated, safely projected arguments. |
+| `Tool` | `ToolResult` | A sanitized outcome linked to that function request by call ID. |
+| `Assistant` | `Refusal` | A provider-declared refusal, preserved explicitly instead of inferred from answer wording. |
+| `Assistant` | `StructuredData`, supported media | Typed JSON, annotations, or authorized image/audio/file references when the adapter supports them. |
+| `System`, `Developer` | `Text` | Internal trusted instructions only; excluded from public history and streaming. |
+
+`ConversationContentPart` uses a discriminator and a validated payload for its kind: text for text/summary/refusal, structured data for function calls/results or JSON, and an authorized attachment reference for media. Do not put a binary asset or arbitrary provider object into the answer string. Capability checks determine which kinds an adapter can accept or emit; enumerating a kind does not implement support for it.
+
+**Thinking boundary:** `ThinkingSummary` represents only reasoning that the provider explicitly makes available for display. It does not authorize exposing raw hidden reasoning or reconstructing it from private session state. OpenAI returns opted-in reasoning summaries separately from assistant message text and does not expose raw reasoning tokens. See [official OpenAI documentation: reasoning summaries](https://developers.openai.com/api/docs/guides/reasoning#reasoning-summaries). Keep opaque provider continuation state behind the session serializer and out of API output.
+
+`AssistantRuntimeResult` carries ordered typed output messages. `Answer` remains a convenience projection of final answer text and may be empty for an approval-only, refusal-only, or media-only result. Do not invent text to make such a result persistable. Completion, interruption, timeout, and failure are turn statuses or terminal events, independent of speaker roles and content kinds.
+
+The same content model must survive runtime results, streaming events, `ConversationService.AppendTurnAsync`, and history DTOs. Adding enum members alone would still discard thinking and other response types. Introduce typed content additively, retain the legacy answer/content projections where needed, and define persistence migration and API compatibility before storing the new shape.
 
 ### 5.7 Custom tool attribute
 
@@ -407,6 +489,20 @@ Do not duplicate argument schema manually in the attribute. Derive it from typed
 - `SendAsync(ChatRequest, XrmAssistantService, cancellationToken)`: validates message size and caller context, then delegates to the assistant.
 - `StreamAsync(...)`: streams application-defined events with cancellation and backpressure. Never expose internal prompts, credentials, or hidden reasoning.
 
+The stream preserves safe typed content with stable message/part IDs and ordered deltas. Proposed event names extend the existing categories:
+
+| Event | Payload contract |
+|---|---|
+| `Message` | Answer/progress text delta and message/part identity. |
+| `ThinkingSummary` | Displayable provider reasoning-summary delta and part identity. |
+| `ToolCall` / `ToolResult` | Call ID, tool name, and sanitized request summary or outcome. |
+| `Refusal` / `Content` | Typed refusal or supported structured/media content. |
+| `ApprovalRequired` | Public approval DTO containing the approval ID, decision, and expiry. |
+| `Completed` | Conversation ID, canonical final response, completion status, and correlation ID after persistence succeeds. |
+| `Error` / `Interrupted` | Stable safe code and correlation ID; emitted when the connection permits a terminal event. |
+
+Use the same JSON naming and enum representation as normal API responses. Project approvals into public DTOs before serialization; `ApprovalRequest` contains internal owner, tenant, environment, and invocation-hash fields. Handle failures after SSE headers start inside the streaming path, because JSON exception middleware cannot replace a response already in progress.
+
 Suggested routes: `POST /api/chat` and `POST /api/chat/stream`.
 
 ### `Endpoints/ConversationEndpoints.cs`
@@ -418,6 +514,8 @@ Suggested routes: `POST /api/chat` and `POST /api/chat/stream`.
 - `DeleteAsync(id, ...)`: applies the configured deletion and retention policy.
 
 Suggested routes: `POST /api/conversations`, `GET /api/conversations`, `GET /api/conversations/{id}`, and `GET /api/conversations/{id}/history`. Session-list and history requests include an authorized environment ID and use opaque continuation tokens.
+
+History entries include role and ordered typed content parts, with safe legacy text projection where required. Apply `MaxHistoryPageSize` to validation and defaults instead of hard-coding 100. Internal instruction messages and opaque provider state are excluded from public history.
 
 ### `Endpoints/PluginEndpoints.cs`
 
@@ -439,7 +537,8 @@ Suggested routes: `POST /api/conversations`, `GET /api/conversations`, `GET /api
 ### Supporting files
 
 - `Contracts/ChatRequest.cs`: message, conversation ID, environment ID, optional explicit plugin hints. Hints are untrusted preferences, not permissions.
-- `Contracts/ChatResponse.cs`: answer, conversation ID, safe execution summaries, pending approvals, correlation ID.
+- `Contracts/ChatResponse.cs`: answer projection, ordered typed response messages, completion status, conversation ID, named/correlated safe execution summaries, pending approvals, correlation ID.
+- `Contracts/ConversationContracts.cs`: safe session metadata and paged transcript DTOs that preserve roles, content kinds, ordering, and call IDs.
 - `Contracts/ApiError.cs`: stable error code, safe message, correlation ID.
 - `ExceptionHandlingMiddleware.InvokeAsync(...)`: maps errors to safe HTTP responses.
 - `CorrelationMiddleware.InvokeAsync(...)`: creates/validates correlation IDs and propagates them.
@@ -452,11 +551,13 @@ Suggested routes: `POST /api/conversations`, `GET /api/conversations`, `GET /api
 **Purpose:** Coordinates one chat turn without embedding provider SDK code.
 
 - `RunAsync(request, context, cancellationToken)`: loads the conversation, routes tools, creates/configures the agent, executes the turn, persists state, and returns a response.
-- `RunStreamingAsync(...)`: equivalent streaming flow; persists completed state and marks interrupted runs appropriately.
+- `RunStreamingAsync(...)`: equivalent streaming flow; preserves typed events, persists the canonical completed result, and records interruptions and known tool outcomes for recovery.
 - `ValidateConversationBoundary(...)`: rejects mismatched owner, tenant, or environment.
 - `BuildResponse(...)`: maps framework output into application response contracts.
 
 The service does not implement a second model/tool loop around the framework. It delegates normal function-calling orchestration to the selected framework agent implementation.
+
+Enforce one linked turn deadline across preparation and runtime execution. The runtime also receives the remaining duration and explicit prompt/output budgets. Passing a duration field alone does not cancel execution. A disconnect cannot roll back completed plugin writes; retain durable execution evidence and interruption status even when the final assistant answer cannot be saved.
 
 ### `Agents/AgentFactory.cs`
 
@@ -466,9 +567,21 @@ The service does not implement a second model/tool loop around the framework. It
 
 Do not cache a caller-bound agent or tool delegate globally. The exact agent/session API must match the pinned SDK version.
 
+Load the maintained `Prompts/XrmAssistantInstructions.md` through a supported resource/content mechanism so edits to that file affect runtime instructions. Avoid maintaining a separate hard-coded prompt that silently omits its requirements.
+
 ### Core runtime ports
 
 `IAssistantRuntime`, `IAssistantTool`, `ITextTokenCounter`, `AssistantRuntimeRequest`, and their result/event DTOs reside in **Core** so all layers share contracts without Core referencing an AI SDK. AgentFramework implements `IAssistantRuntime` with the selected Agent Framework and its injected `IChatClient`; Infrastructure constructs the provider-backed `IChatClient` and tokenizer. The runtime receives guarded `IAssistantTool` callables and must not bypass `IToolExecutionPipeline`.
+
+### `Runtime/AgentFrameworkAssistantRuntime.cs`
+
+- Implements Core's runtime port using the pinned Microsoft Agent Framework agent/session APIs and injected `IChatClient`.
+- Converts guarded `IAssistantTool` instances into schema-preserving framework `AIFunction` instances; the framework owns the function-calling loop.
+- Maps supported SDK content into Core content parts and stream events, including displayable thinking summaries, refusals, call IDs, annotations, and completion status.
+- Applies provider-supported output limits and verifies the final prompt budget before each model request, including tool results added during the turn.
+- Restores opaque continuation state without silently replaying an additional unbounded history alongside the selected Core context window.
+
+The current `AgentFactory` and `AgentToolFunction` produce application configurations/callables; they do not yet construct a Microsoft Agent Framework agent or an `AIFunction`. This adapter is necessary to complete section 7 after provider construction is available. Its implementation belongs in AgentFramework; provider SDK construction remains in section 10's Infrastructure work.
 
 ### `Tools/AgentToolAdapter.cs`
 
@@ -487,11 +600,15 @@ Microsoft documents `AIFunctionFactory.Create` for wrapping methods and `Descrip
 - `CheckBudget(...)`: enforces maximum calls, elapsed time, and output limits.
 - `RecordOutcomeAsync(...)`: records safe audit details for success, failure, denial, timeout, and pending approval.
 
+Approval-required outcomes must retain a usable approval ID. Define atomic approval consumption and completed idempotency-outcome lookup in the Core contracts before enabling writes. A logical operation ID distinguishes a retry from a later intentional repeat of the same tool arguments; hashing the arguments and conversation alone cannot make that distinction.
+
 ### `Tools/ToolArgumentValidator.cs`
 
 - `Validate(descriptor, arguments)`: validates required fields, types, ranges, unknown properties, and input size.
 - `Canonicalize(arguments)`: creates deterministic argument representation for approval/idempotency hashing.
 - Semantic business validation still belongs in plugin services.
+
+Reject duplicate JSON property names. Support the generated schema forms, including nullable unions and references, or fail closed on unsupported forms during catalog validation; silently ignoring a schema keyword does not establish argument validity.
 
 ### `Tools/ToolResultSanitizer.cs`
 
@@ -499,20 +616,26 @@ Microsoft documents `AIFunctionFactory.Create` for wrapping methods and `Descrip
 - `ApplySizeLimit(result)`: truncates safely or returns a continuation token.
 - `MarkUntrustedContent(...)`: keeps external data clearly separated from trusted instructions.
 
+Measure the entire serialized result envelope, including error code, continuation token, and any truncation notice. The fallback must also fit the configured limit. Redaction by property-name fragments alone cannot remove secrets embedded in arbitrary text; plugin contracts must return deliberately safe fields.
+
 ### `Conversations/ConversationService.cs`
 
 - `LoadOrCreateAsync(...)`: checks ownership and retrieves session state.
 - `SaveAsync(...)`: saves with optimistic concurrency and a schema version.
 - `TryAcquireTurnLeaseAsync(...)`: acquires a distributed lease before loading an existing conversation version, preventing concurrent turns from executing side effects against stale session state.
 - `LoadHistoryPageAsync(...)`: returns older persisted transcript entries only after the conversation ownership boundary is checked.
-- `AppendTurnAsync(...)`: persists the user message, sanitized tool evidence, and final assistant response atomically with the updated framework session.
+- `AppendTurnAsync(...)`: persists the user message and ordered typed runtime output atomically with the updated framework session. It accepts completed turns with no answer text when they contain other supported content or structured approval outcomes.
 - `CompactHistoryAsync(...)`: creates or refreshes a bounded rolling summary when older messages no longer fit in the active prompt budget. It does not discard the full transcript before the configured retention policy permits it.
+
+Allocate sequence numbers from a monotonic `NextMessageSequence`, independently of retained `MessageCount`. Persist a turn ID so context selection can keep each user request and its associated tool/assistant output together. Interrupted turns retain recoverable execution evidence without being presented as completed assistant answers.
 
 ### `Conversations/ConversationContextWindowBuilder.cs`
 
-- `Build(history, rollingSummary, currentMessageTokenCount)`: includes the bounded rolling summary and one contiguous suffix of the most recent transcript that fits the prompt budget.
+- `Build(...)`: includes the bounded rolling summary and a contiguous suffix of complete recent turns that fits the prompt budget after reserving instructions, selected tool schemas, and provider message-format overhead.
 - Counts the current user message even before it is persisted. Reject a single message that alone exceeds the active prompt budget.
 - Never sends the full persisted transcript merely because a provider advertises a very large context window. Preserve the full transcript for later user-authorized loading and only send the selected context window to the model.
+
+The complete input budget includes instructions, selected function schemas, summary, history, current user content, and protocol overhead. Rebound the history after routing establishes the selected schemas. A contiguous suffix of individual messages can still start with an orphan tool result or assistant answer; retain complete turn/call groups. Summary text remains untrusted conversation data.
 
 ### `Conversations/SessionSerializer.cs`
 
@@ -528,6 +651,8 @@ Defines host policy: maximum tool calls, maximum turn duration, maximum output b
 
 Defines a `MaxPromptTokens` default of **128000**, `ReservedOutputTokens`, persisted-transcript retention limit, and maximum history API page size. Startup validates that `MaxPromptTokens + ReservedOutputTokens` fits within the capability declared and verified for the selected provider/model.
 
+Use checked or widened arithmetic for capacity validation. Send the reserved output limit through the runtime to the provider, accounting for provider-specific reasoning/output token semantics. Configuration values override C# defaults; changing `AgentOptions` alone does not change values explicitly set in `appsettings.json`.
+
 ### Tokenizer integration
 
 Core's `ITextTokenCounter` is implemented with the tokenizer verified for the configured model. AgentFramework does not estimate token counts from characters. The same counter is used for active-context selection and persisted message metadata.
@@ -540,25 +665,60 @@ Defines scope, safe tool usage, handling of ambiguity, explicit environment boun
 
 - `AddXrmAgentFramework(services, configuration)`: registers orchestration, adapters, validators, and conversation services.
 
+### 7.1 Implementation review through section 7 — 30 October 2026
+
+**Assessment at review:** The Core boundaries and orchestration scaffolding are established, but sections 1–7 are not a completed runnable vertical slice. This snapshot precedes the section 8 implementation recorded below. The response-content contracts above are proposed corrections from this review; the current code still has the three-role, text-only transcript model.
+
+| Sections | Status at review |
+|---|---|
+| 1–2 | Ownership and project separation follow the proposed direction; the real agent execution path is pending. |
+| 3–4 | Projects exist, but Router and Registry lack Core project references. Shared SDK/build/package files are pending. |
+| 5 | Most ports and DTOs exist. Typed response content, call correlation, durable turn status, and write-recovery contracts need completion. |
+| 6 | Authenticated endpoint scaffolding exists. `Program.cs` deliberately substitutes unavailable services with throwing 503 registrations while later layers are unfinished. |
+| 7 | Routing coordination, guarded application callables, serializer, and context-window selection exist. The concrete Agent Framework runtime, `AIFunction` conversion, maintained prompt loading, and history compaction are pending. |
+
+Prioritized findings and required follow-up:
+
+| Priority | Finding and evidence | Required correction |
+|---|---|---|
+| High | **Missing response-content model.** `ConversationMessageRole.cs`, `AssistantRuntimeResult.cs`, and `AssistantRuntimeEvent.cs` cannot represent thinking summaries, refusals, or typed/media output. `ConversationService.cs:111` rejects empty answer text, so an otherwise valid approval-only or media-only completion cannot be saved. | Implement section 5.6.1 throughout runtime, streaming, persistence, and API projections; allow completed non-text outcomes. |
+| High | **API build fails.** `XrmAgent.Router.csproj` and `XrmAgent.Registry.csproj` contain no Core reference although their classes implement Core interfaces. | Add the dependency edges required by section 4, then rebuild the API. This is a composition/build prerequisite even while sections 8–9 remain stubs. |
+| High | **Legacy configuration can serialize credentials.** `XrmAgent.Core/Models/EnvConfig.cs:45` serializes the complete object, including `SecretKey` and the public decrypted `AIConfig`/`CRMConfig` getters. | Use a dedicated persisted configuration DTO and external secret references. Exclude decrypted configuration and key material from serialization; isolate legacy file/crypto helpers from provider-neutral Core contracts. |
+| High | **128K budget does not cover the actual prompt.** `ConversationContextWindowBuilder.cs` counts only summary/history/current-message content; instructions, function schemas, framing, and subsequent tool output are omitted. The runtime request has no prompt/output token-limit fields. | Bound complete provider requests and propagate output limits as specified above; ensure opaque session restoration does not reintroduce omitted history. |
+| High | **Turn duration is advisory.** `XrmAssistantService.cs` passes `MaximumTurnDuration` to an unimplemented runtime without enforcing a linked turn deadline. The pipeline starts a fresh tool timeout rather than bounding it by the remaining turn duration. | Enforce a shared deadline and propagate remaining time to model calls, tools, preparation, and bounded cleanup. |
+| High | **Streaming completion and recovery are incomplete.** `XrmAssistantService.cs:121` saves accumulated deltas in preference to the canonical completed answer, which may lose a final correction. Interrupted streams have no persisted turn status despite tools possibly having executed. `ExceptionHandlingMiddleware.cs:29` cannot handle failures after headers start. | Persist the canonical typed final result, provide terminal SSE errors where possible, and retain interrupted-turn status and durable execution evidence. |
+| High | **Streaming approval output exposes internal fields.** `ChatEndpoints.cs:79` serializes `AssistantStreamEvent.Approval` as a raw Core `ApprovalRequest`; normal chat correctly projects a public approval DTO. Pipeline approval outcomes also discard the returned approval ID. | Use one public approval projection for both paths and retain the approval reference in tool/runtime outcomes. |
+| High | **Unsupported JSON Schema can bypass validation.** `ToolArgumentValidator.cs:59` checks `type` only when it is a string, so a nullable type array is ignored; `anyOf`/references are also unhandled. Duplicate property names are not rejected before canonical hashing. | Support the declared schema subset explicitly or reject unsupported schemas, and reject duplicate argument keys before approval/idempotency decisions. |
+| Medium | **Result byte limit is not strict.** `ToolResultSanitizer.cs:42` measures only `Data`, returns an unchecked fixed-size truncation notice, and skips size checks entirely for results without data. The existing 10-byte-limit test accepts a notice larger than the limit. | Bound the entire serialized envelope and its fallback; replace that test's expectation with a real size guarantee. |
+| Medium | **Write replay and approval consumption contracts are incomplete.** The pipeline checks an approval snapshot without an explicit atomic consumption contract. `IIdempotencyStore` offers no completed-outcome lookup; identical arguments in the same conversation always generate the same key and yield `idempotency_conflict`. | Specify atomic owner/environment/hash/expiry-bound approval consumption and stable logical operation IDs with completed-result replay before enabling writes. |
+| Medium | **Retention and context grouping need completion.** `ConversationService.cs` derives sequences from `MessageCount`, copies the old rolling summary unchanged, and has no compaction method. The window builder can retain a suffix beginning with a tool or assistant entry without its initiating user turn. | Separate monotonic sequence allocation from retained counts, refresh summaries with provenance, and select complete turn/call groups. |
+| Medium | **Configuration and prompt files are not fully connected.** History endpoints hard-code page limits; `PluginHints` never reach routing; `AgentFactory` uses a hard-coded prompt instead of the maintained Markdown instructions. Explicit settings still override the edited `AgentOptions` defaults. | Wire the documented settings and prompt source into execution; either consume hints as untrusted preferences or document their absence before exposing them to callers. |
+| Medium | **Legacy AES key validation is inconsistent.** `XrmAgent.Core/Utils.cs:22,50` validates Base64 character length as if it were decoded byte length. A Base64-encoded 32-byte AES key has 44 characters and is rejected. | Decode and validate the actual key bytes; prefer an established authenticated secret-storage mechanism rather than extending these helpers. |
+
+**Verification performed:** `dotnet build XrmAgent.Api/XrmAgent.Api.csproj --no-restore --verbosity minimal` failed with 11 Router/Registry reference errors and 6 existing nullable configuration warnings. `dotnet test Tests/XrmAgent.AgentFramework.Tests/XrmAgent.AgentFramework.Tests.csproj --no-restore --verbosity minimal` passed all 7 existing tests. Those tests cover basic context selection, a simple argument schema, and property-name redaction; they do not establish runtime execution, typed response round-tripping, streaming recovery, approval consumption, or idempotent replay. The remaining findings are based on source inspection; no provider or Dataverse calls were run.
+
 ## 8. Router files and functions
 
 ### `ToolRouter.cs`
 
-- `SelectAsync(...)`: obtains metadata, removes unauthorized tools, scores candidates, applies selection limits, and returns the selection.
-- `BuildFallbackSelection(...)`: selects a small authorized read-only set or requests clarification when confidence is low.
+- `SelectAsync(...)`: obtains metadata, applies enabled categories, rechecks caller/environment authorization for every eligible tool, scores candidates, applies selection limits, and returns the selection. Authorization service failures propagate instead of creating a fallback.
+- `BuildFallbackSelection(...)`: selects a small authorized read-only set when confidence is low. Approval-requiring reads are also excluded. An empty fallback causes `AgentFactory` to request clarification before an operation.
 - `IncludeConversationDependencies(...)`: retains relevant tools for follow-up requests without preserving tools the caller can no longer use.
 
 ### `PluginScorer.cs`
 
-- `Score(message, plugin, previousToolNames)`: uses descriptions, tags, explicit hints, and prior context.
+- `Score(message, plugin, previousToolNames, pluginHints)`: uses descriptions, categories, tags, exact plugin-ID hints, and authorized prior context belonging to that plugin.
 - `NormalizeTerms(message)`: handles synonyms such as table/entity and column/attribute.
+- `ScoreTool(...)` / `ScoreActions(...)`: use public tool names/descriptions to choose relevant functions within matched plugins. Actions affect ordering separately; an action without a subject or explicit hint cannot establish normal routing confidence.
+- `IsFollowUpMessage(...)`: recognizes explicit conversation references and subject-free continuation commands. Previous tools do not carry into an unrelated new topic, and weak follow-up context never re-enables a write function.
 - Initial scoring is deterministic. Semantic retrieval is an optional later enhancement evaluated against a labeled dataset.
 
 ### `ToolSelectionPolicy.cs`
 
-- `ApplyLimits(candidates, options)`: bounds tool count and estimated schema size.
-- `IncludeRequiredCompanions(...)`: includes required lookup tools when appropriate.
+- `ApplyLimits(candidates, options, eligibleTools, maximumTools)`: bounds total tool count, estimated public function-definition bytes, plugin count, and per-plugin quotas. Multi-plugin selections give each matched plugin a chance before filling remaining capacity.
+- `IncludeRequiredCompanions(...)`: resolves configured transitive read-only lookup dependencies from the authorized catalog. The parent and all missing companions form one atomic selection group; omit the parent if a lookup is missing, disabled, denied, or cannot fit the limits.
 - `ExcludeUnsafeFallbacks(...)`: avoids enabling write tools merely because routing confidence is low.
+- `EstimateSchemaBytes(...)`: measures UTF-8 bytes of the public function name, description, and argument schema. Selection accounting includes array brackets and commas. This is a schema-size estimate; the runtime still verifies provider framing and complete prompt token budgets.
 
 ### `Options/ToolRoutingOptions.cs`
 
@@ -567,6 +727,48 @@ Defines maximum selected tools, confidence thresholds, enabled categories, and o
 ### `DependencyInjection.cs`
 
 - `AddXrmToolRouting(...)`: registers routing services and validates routing options.
+
+### 8.1 Implemented routing behavior and configuration
+
+**Status:** Section 8 is implemented. The API registers the real scoped `IToolRouter`; scorer and policy services are stateless singletons. Router and Registry now reference Core, resolving the project-reference build failure recorded in section 7.1. Registry, Infrastructure, and the provider runtime still require their respective implementations before complete chat execution is available.
+
+Scoring normalizes casing, compound names, common plurals, and Dataverse synonyms. Distinct subject matches contribute 3 for plugin/tool-name terms, 2 for plugin tags/categories, and 1 for descriptions; each term contributes only its strongest match. Confidence is `evidence / (evidence + 2)`. An authorized exact plugin hint supplies a 0.9 preference; relevant authorized follow-up context supplies 0.6. Tool-specific subject/action relevance breaks ties, followed by ordinal tool name. These are initial deterministic heuristics to evaluate against representative requests, not provider guarantees.
+
+| Setting | Default | Behavior |
+|---|---|---|
+| `MaxSelectedTools` | `15` | Global cap including all companion functions. |
+| `MaxSelectedSchemaBytes` | `65536` | Maximum estimated UTF-8 bytes of the selected public definitions and enclosing array. |
+| `MinimumConfidence` | `0.5` | Normal routing threshold; must be finite, greater than zero, and at most one. |
+| `AllowMultiplePlugins` | `true` | Allows mixed-plugin groups and reserves representation before filling capacity. |
+| `MaxToolsPerPlugin` | `null` | Optional additional cap for each plugin. |
+| `PerPluginToolCaps` | `{}` | Additional caps keyed by case-insensitive plugin ID; the smallest applicable cap wins. |
+| `EnabledCategories` | `[]` | Empty enables all. A declared tool category is authoritative; without one, all plugin categories must be enabled when filtering is active. Unclassified tools are excluded under a category restriction. |
+| `MaxFallbackTools` | `3` | Fallback cap, also bounded by the global cap and all other limits. |
+| `FallbackToolNames` | `[]` | Optional exact-name fallback allowlist, including any required companions. Empty permits all otherwise eligible safe reads. |
+| `RequiredCompanions` | `{}` | Exact parent-tool-name mappings to read-only lookup names. Duplicate names and cycles fail configuration validation. |
+
+`ToolRoutingCandidate` carries the authorized descriptor, confidence, within-plugin relevance, and safe internal reason. The router does not retain raw caller messages in diagnostics, cache caller permissions between turns, load DLLs, execute tools, or make model calls. Execution-time authorization remains mandatory in the guarded pipeline.
+
+Companion mappings can be configured when the corresponding tools are present in the approved catalog, for example:
+
+```json
+{
+  "ToolRouting": {
+    "MaxSelectedTools": 15,
+    "MaxSelectedSchemaBytes": 65536,
+    "MinimumConfidence": 0.5,
+    "AllowMultiplePlugins": true,
+    "MaxFallbackTools": 3,
+    "RequiredCompanions": {
+      "security_compare_roles": ["security_get_roles"]
+    }
+  }
+}
+```
+
+The production defaults are in `XrmAgent.Api/appsettings.json`. `Tests/XrmAgent.Router.Tests` exercises representative requests, multi-plugin coverage, tool/category permissions, hints, follow-ups, safe fallback, dependency groups, size/count quotas, deterministic ordering, cancellation, and DI configuration. These are local unit checks using test catalog/authorization implementations; provider and Dataverse interactions belong to later integration verification.
+
+**Verification on 30 October 2026:** `dotnet build XrmAgent.slnx --no-restore --verbosity minimal` succeeded, including the API. `dotnet test XrmAgent.slnx --no-build --no-restore --verbosity minimal` passed **53 tests**: 45 Router tests and 8 AgentFramework tests, including the empty-fallback clarification case. Git whitespace checks, Markdown code fences, and JSON configuration/examples also passed validation.
 
 ## 9. Registry files and functions
 

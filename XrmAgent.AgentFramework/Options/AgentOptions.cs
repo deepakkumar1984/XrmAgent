@@ -4,16 +4,16 @@ namespace XrmAgent.AgentFramework.Options;
 public sealed class AgentOptions
 {
     /// <summary>Gets or sets the maximum number of tool calls permitted in one assistant turn.</summary>
-    public int MaxToolCallsPerTurn { get; init; } = 12;
+    public int MaxToolCallsPerTurn { get; init; } = 20;
 
     /// <summary>Gets or sets the total wall-clock budget for one assistant turn.</summary>
-    public int MaxTurnDurationSeconds { get; init; } = 120;
+    public int MaxTurnDurationSeconds { get; init; } = 300;
 
     /// <summary>Gets or sets the maximum serialized byte count permitted in a tool result.</summary>
-    public int MaxToolResultBytes { get; init; } = 32_768;
+    public int MaxToolResultBytes { get; init; } = 64_000;
 
     /// <summary>Gets or sets the maximum serialized byte count permitted in tool arguments.</summary>
-    public int MaxToolArgumentBytes { get; init; } = 32_768;
+    public int MaxToolArgumentBytes { get; init; } = 64_000;
 
     /// <summary>Gets or sets the maximum serialized framework-session byte count per conversation.</summary>
     public int MaxSerializedSessionBytes { get; init; } = 1_048_576;

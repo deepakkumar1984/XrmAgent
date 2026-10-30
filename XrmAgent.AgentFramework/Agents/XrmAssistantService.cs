@@ -40,6 +40,7 @@ public sealed class XrmAssistantService
             request.Message,
             context,
             GetPreviousToolNames(turnState.ContextWindow.Messages),
+            request.PluginHints,
             cancellationToken);
         var configuration = await _agentFactory.CreateAsync(
             selection,
@@ -81,6 +82,7 @@ public sealed class XrmAssistantService
             request.Message,
             context,
             GetPreviousToolNames(turnState.ContextWindow.Messages),
+            request.PluginHints,
             cancellationToken);
         var configuration = await _agentFactory.CreateAsync(
             selection,

@@ -42,9 +42,14 @@ public sealed class AgentFactory
             .Select(_registry.GetRequiredTool)
             .ToArray();
         var tools = _toolAdapter.CreateFunctions(descriptors, context, conversationId);
+        var instructions = BuildInstructions(context);
+        if (selection.UsedFallback && selection.SelectedToolNames.Count == 0)
+        {
+            instructions += "\nNo appropriate authorized functions fit this request. Ask the caller to clarify the requested capability before attempting an operation.";
+        }
 
         return Task.FromResult(new AgentRunConfiguration(
-            BuildInstructions(context),
+            instructions,
             tools,
             selection,
             TimeSpan.FromSeconds(_options.MaxTurnDurationSeconds)));
