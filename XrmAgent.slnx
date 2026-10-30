@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/Plugins/">
+    <Project Path="Plugins/XrmAgent.Plugins.FetchXml/XrmAgent.Plugins.FetchXml.csproj" Id="9c4c95d2-a75e-4736-b7ed-f86453f3832c" />
+    <Project Path="Plugins/XrmAgent.Plugins.Metadata/XrmAgent.Plugins.Metadata.csproj" Id="9dacbee3-c749-4a90-8442-9da5c560a13a" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="ScratchPad/ScratchPad.csproj" />
+    <Project Path="Tests/XrmAgent.AgentFramework.Tests/XrmAgent.AgentFramework.Tests.csproj" />
+  </Folder>
+  <Project Path="XrmAgent.AgentFramework/XrmAgent.AgentFramework.csproj" Id="6af70d16-8d7e-45c8-a7d9-9f3c757ad9a2" />
+  <Project Path="XrmAgent.Api/XrmAgent.Api.csproj" />
+  <Project Path="XrmAgent.Core/XrmAgent.Core.csproj" />
+  <Project Path="XrmAgent.Infrastructure/XrmAgent.Infrastructure.csproj" Id="1b576008-b015-4515-a6e9-464bb0f63229" />
+  <Project Path="XrmAgent.Registry/XrmAgent.Registry.csproj" Id="dbfe7ab5-b391-43a2-b3e6-fa4b3e7b6c68" />
+  <Project Path="XrmAgent.Router/XrmAgent.Router.csproj" Id="280f6667-2b30-402c-a7ab-c92cd8cf6c83" />
+</Solution>
