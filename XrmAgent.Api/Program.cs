@@ -31,14 +31,19 @@ builder.Services.AddScoped<HttpExecutionContextAccessor>();
 builder.Services.AddScoped<IExecutionContextAccessor>(
     serviceProvider => serviceProvider.GetRequiredService<HttpExecutionContextAccessor>());
 
-// The dependent projects are intentionally still scaffolds. These registrations make the API
-// start safely now and return a clear 503 until the real composition methods replace them.
-builder.Services.AddScoped<XrmAssistantService>(_ => throw ApiServiceUnavailableException.For<XrmAssistantService>());
+// Registry, Router, and Infrastructure are not implemented yet. These registrations make their
+// dependent routes fail closed with a clear 503 rather than silently accepting a partial setup.
 builder.Services.AddScoped<IConversationStore>(_ => throw ApiServiceUnavailableException.For<IConversationStore>());
 builder.Services.AddScoped<IToolRegistry>(_ => throw ApiServiceUnavailableException.For<IToolRegistry>());
 builder.Services.AddScoped<IToolAuthorizationService>(
     _ => throw ApiServiceUnavailableException.For<IToolAuthorizationService>());
 builder.Services.AddScoped<IApprovalService>(_ => throw ApiServiceUnavailableException.For<IApprovalService>());
+builder.Services.AddScoped<IAssistantRuntime>(_ => throw ApiServiceUnavailableException.For<IAssistantRuntime>());
+builder.Services.AddScoped<ITextTokenCounter>(_ => throw ApiServiceUnavailableException.For<ITextTokenCounter>());
+builder.Services.AddScoped<IToolRouter>(_ => throw ApiServiceUnavailableException.For<IToolRouter>());
+builder.Services.AddScoped<IToolInvoker>(_ => throw ApiServiceUnavailableException.For<IToolInvoker>());
+builder.Services.AddScoped<IAuditWriter>(_ => throw ApiServiceUnavailableException.For<IAuditWriter>());
+builder.Services.AddScoped<IIdempotencyStore>(_ => throw ApiServiceUnavailableException.For<IIdempotencyStore>());
 
 if (builder.Configuration.GetValue<bool>("Api:EnableDirectToolExecution"))
 {

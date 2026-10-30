@@ -1,7 +1,10 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using XrmAgent.AgentFramework.Agents;
 using XrmAgent.AgentFramework.Conversations;
 using XrmAgent.AgentFramework.Options;
+using XrmAgent.AgentFramework.Tools;
+using XrmAgent.Core.Abstractions;
 
 namespace XrmAgent.AgentFramework;
 
@@ -9,11 +12,12 @@ namespace XrmAgent.AgentFramework;
 public static class DependencyInjection
 {
     /// <summary>
-    /// Registers the token-bounded conversation context builder.
+    /// Registers AgentFramework orchestration and validates its configuration.
     /// </summary>
     /// <remarks>
-    /// Concrete assistant, provider, and persistence registrations are added by their respective
-    /// projects. This extension validates the cross-cutting token budget before requests are served.
+    /// The composition root supplies <see cref="IAssistantRuntime"/> and
+    /// <see cref="ITextTokenCounter"/> for the configured provider/model. Registry, Router, and
+    /// Infrastructure provide the remaining Core contracts consumed by scoped orchestration services.
     /// </remarks>
     public static IServiceCollection AddXrmAgentFramework(
         this IServiceCollection services,
@@ -24,12 +28,25 @@ public static class DependencyInjection
 
         var options = configuration.GetRequiredSection("Agent").Get<ConversationContextOptions>()
             ?? throw new InvalidOperationException("Agent configuration is required.");
+        var agentOptions = configuration.GetRequiredSection("Agent").Get<AgentOptions>()
+            ?? throw new InvalidOperationException("Agent configuration is required.");
         var providerContextWindowTokens = configuration.GetValue<int?>("AI:ModelContextWindowTokens")
             ?? throw new InvalidOperationException("AI:ModelContextWindowTokens configuration is required.");
 
         options.Validate(providerContextWindowTokens);
+        agentOptions.Validate();
         services.AddSingleton(options);
+        services.AddSingleton(agentOptions);
         services.AddSingleton<ConversationContextWindowBuilder>();
+        services.AddSingleton<SessionSerializer>();
+        services.AddScoped<ToolExecutionBudget>();
+        services.AddScoped<ToolArgumentValidator>();
+        services.AddScoped<ToolResultSanitizer>();
+        services.AddScoped<IToolExecutionPipeline, ToolExecutionPipeline>();
+        services.AddScoped<AgentToolAdapter>();
+        services.AddScoped<AgentFactory>();
+        services.AddScoped<ConversationService>();
+        services.AddScoped<XrmAssistantService>();
 
         return services;
     }

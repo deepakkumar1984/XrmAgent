@@ -137,10 +137,15 @@ XrmAgent/
 |   |   |   |-- IToolRegistry.cs
 |   |   |   |-- IToolRouter.cs
 |   |   |   |-- IToolInvoker.cs
+|   |   |   |-- IToolExecutionPipeline.cs
+|   |   |   |-- IAssistantRuntime.cs
+|   |   |   |-- IAssistantTool.cs
+|   |   |   |-- ITextTokenCounter.cs
 |   |   |   |-- IToolAuthorizationService.cs
 |   |   |   |-- IApprovalService.cs
 |   |   |   |-- IExecutionContextAccessor.cs
 |   |   |   |-- IConversationStore.cs
+|   |   |   |-- IConversationTurnLease.cs
 |   |   |   |-- IAuditWriter.cs
 |   |   |   |-- IIdempotencyStore.cs
 |   |   |   `-- IDataverseGateway.cs
@@ -336,13 +341,18 @@ public interface IToolInvoker
 
 ### 5.5 Supporting contracts
 
+- `IToolExecutionPipeline.ExecuteAsync(invocation, context, cancellationToken)`: application-level guarded execution boundary. Its AgentFramework implementation invokes `IToolInvoker` only after validation, authorization, approval, idempotency, result sanitization, and audit requirements are applied.
+- `IAssistantRuntime.RunAsync(...)` / `RunStreamingAsync(...)`: provider-neutral assistant runtime port. Its request carries Core `IAssistantTool` callables—not raw descriptors—so every model-requested tool invocation remains bound to the guarded execution pipeline.
+- `ITextTokenCounter.CountTokens(...)`: provider-verified tokenizer port used for active-context and persisted-transcript accounting.
 - `IToolAuthorizationService.AuthorizeAsync(tool, context, cancellationToken)`: checks plugin entitlement, tool policy, caller, tenant, environment, and operation type. Deny by default.
 - `IApprovalService.RequireApprovalAsync(invocation, context, cancellationToken)`: returns an approval decision or pending request. Bind approval to canonical arguments and environment.
 - `IExecutionContextAccessor.GetRequiredContext()`: returns trusted server-created identity and environment context. Never derive identity from model arguments.
 - `IConversationStore.LoadAsync(...)`: loads a conversation only within its tenant/user boundary.
 - `IConversationStore.ListAsync(...)`: returns a paged list of owner-visible sessions without loading serialized framework state.
 - `IConversationStore.LoadHistoryAsync(...)`: returns a bounded, paged transcript only within the conversation's tenant/user/environment boundary.
+- `IConversationStore.TryAcquireTurnLeaseAsync(...)`: acquires an owner-bound exclusive turn lease before model/runtime execution; it prevents concurrent turns from performing side effects against the same session.
 - `IConversationStore.SaveAsync(record, expectedVersion, cancellationToken)`: persists with optimistic concurrency.
+- `IConversationStore.SaveTurnAsync(...)`: atomically appends user/tool/assistant messages, persists provider session state, and enforces the configured transcript-retention limit.
 - `IAuditWriter.WriteAsync(event, cancellationToken)`: records redacted execution evidence.
 - `IIdempotencyStore.TryBeginAsync(...)`: atomically reserves an operation key.
 - `IIdempotencyStore.CompleteAsync(...)`: records the completed outcome for replay.
@@ -362,6 +372,8 @@ public interface IToolInvoker
 | `ConversationRecord.cs` | Owner, environment, serialized session, rolling summary, metadata, schema/concurrency versions | Persists conversation state without sharing mutable sessions across users. |
 | `ConversationMessage.cs` | Sequence, role, content, timestamp, tokenizer-specific token count | Immutable persisted transcript entry. |
 | `ConversationPage.cs` / `ConversationHistoryPage.cs` | Bounded items, opaque continuation token | Supports loading older sessions and lengthy transcripts without unbounded API responses. |
+| `AssistantRuntimeRequest.cs` / `AssistantRuntimeResult.cs` | Context, selected descriptors, session state, safe output | Keeps the assistant runtime port in Core without referencing AI SDK types. |
+| `ToolExecutionRecord.cs` | Tool name, sanitized result | Retains multi-turn tool context safely with the transcript. |
 | `ApprovalRequest.cs` | Invocation hash, owner, expiry, decision, consumed state | Prevents approvals from being reused for different operations. |
 
 Use a namespace alias or a more explicit type name if the custom `ExecutionContext` conflicts with `System.Threading.ExecutionContext`.
@@ -448,16 +460,20 @@ The service does not implement a second model/tool loop around the framework. It
 
 ### `Agents/AgentFactory.cs`
 
-- `CreateAsync(selection, context, cancellationToken)`: obtains the injected `IChatClient`, loads instructions, builds selected function adapters, and creates the framework agent.
+- `CreateAsync(selection, context, cancellationToken)`: loads instructions, resolves selected descriptors, and builds request-bound schema-preserving tool adapters.
 - `BuildInstructions(context)`: combines static instructions with minimal trusted environment metadata.
 - `ApplyRunLimits(...)`: applies supported framework options and application-level time/call budgets.
 
 Do not cache a caller-bound agent or tool delegate globally. The exact agent/session API must match the pinned SDK version.
 
+### Core runtime ports
+
+`IAssistantRuntime`, `IAssistantTool`, `ITextTokenCounter`, `AssistantRuntimeRequest`, and their result/event DTOs reside in **Core** so all layers share contracts without Core referencing an AI SDK. AgentFramework implements `IAssistantRuntime` with the selected Agent Framework and its injected `IChatClient`; Infrastructure constructs the provider-backed `IChatClient` and tokenizer. The runtime receives guarded `IAssistantTool` callables and must not bypass `IToolExecutionPipeline`.
+
 ### `Tools/AgentToolAdapter.cs`
 
-- `CreateFunction(descriptor, context)`: produces an `AIFunction` exposing the original typed argument schema while invoking the guarded pipeline.
-- `CreateFunctions(selection, context)`: creates the selected function collection.
+- `CreateFunction(descriptor, context, conversationId)`: produces a caller- and conversation-bound callable that exposes the original typed argument schema while invoking the guarded pipeline.
+- `CreateFunctions(selection, context, conversationId)`: creates the selected function collection.
 - `MapResult(result)`: converts the application result into model-visible structured output.
 
 Microsoft documents `AIFunctionFactory.Create` for wrapping methods and `DescriptionAttribute` for function/parameter descriptions. [S1]
@@ -466,7 +482,7 @@ Microsoft documents `AIFunctionFactory.Create` for wrapping methods and `Descrip
 
 ### `Tools/ToolExecutionPipeline.cs`
 
-- `ExecuteAsync(invocation, context, cancellationToken)`: owns the guarded invocation sequence described in section 12.
+- Implements Core's `IToolExecutionPipeline` and owns the guarded invocation sequence described in section 12.
 - `CreateLinkedTimeout(...)`: combines request cancellation with the tool/host timeout.
 - `CheckBudget(...)`: enforces maximum calls, elapsed time, and output limits.
 - `RecordOutcomeAsync(...)`: records safe audit details for success, failure, denial, timeout, and pending approval.
@@ -487,7 +503,7 @@ Microsoft documents `AIFunctionFactory.Create` for wrapping methods and `Descrip
 
 - `LoadOrCreateAsync(...)`: checks ownership and retrieves session state.
 - `SaveAsync(...)`: saves with optimistic concurrency and a schema version.
-- `AcquireTurnLeaseAsync(...)`: prevents concurrent turns from corrupting the same conversation; use a distributed lease if multiple hosts serve requests.
+- `TryAcquireTurnLeaseAsync(...)`: acquires a distributed lease before loading an existing conversation version, preventing concurrent turns from executing side effects against stale session state.
 - `LoadHistoryPageAsync(...)`: returns older persisted transcript entries only after the conversation ownership boundary is checked.
 - `AppendTurnAsync(...)`: persists the user message, sanitized tool evidence, and final assistant response atomically with the updated framework session.
 - `CompactHistoryAsync(...)`: creates or refreshes a bounded rolling summary when older messages no longer fit in the active prompt budget. It does not discard the full transcript before the configured retention policy permits it.
@@ -511,6 +527,10 @@ Defines host policy: maximum tool calls, maximum turn duration, maximum output b
 ### `Options/ConversationContextOptions.cs`
 
 Defines a `MaxPromptTokens` default of **128000**, `ReservedOutputTokens`, persisted-transcript retention limit, and maximum history API page size. Startup validates that `MaxPromptTokens + ReservedOutputTokens` fits within the capability declared and verified for the selected provider/model.
+
+### Tokenizer integration
+
+Core's `ITextTokenCounter` is implemented with the tokenizer verified for the configured model. AgentFramework does not estimate token counts from characters. The same counter is used for active-context selection and persisted message metadata.
 
 ### `Prompts/XrmAssistantInstructions.md`
 
