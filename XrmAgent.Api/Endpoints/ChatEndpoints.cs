@@ -1,8 +1,12 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.Options;
 using XrmAgent.AgentFramework.Agents;
+using XrmAgent.AgentFramework.Tools;
 using XrmAgent.Api.Contracts;
 using XrmAgent.Api.Middleware;
 using XrmAgent.Api.Security;
+using XrmAgent.Router.Options;
 
 namespace XrmAgent.Api.Endpoints;
 
@@ -21,12 +25,14 @@ public static class ChatEndpoints
     private static async Task<IResult> SendAsync(
         ChatRequest request,
         HttpExecutionContextAccessor contextAccessor,
-        XrmAssistantService assistant,
+        IAssistantService assistant,
         IConfiguration configuration,
+        ToolRoutingOptions routingOptions,
+        ToolResultSanitizer sanitizer,
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        var validationError = ValidateRequest(request, configuration);
+        var validationError = ChatRequestValidator.Validate(request, configuration.GetValue("Api:MaxChatMessageLength", 256000), routingOptions);
         if (validationError is not null)
         {
             return ApiResults.Validation(httpContext, validationError);
@@ -35,25 +41,22 @@ public static class ChatEndpoints
         contextAccessor.SetAuthorizedEnvironment(request.EnvironmentId);
         var response = await assistant.RunAsync(ToAssistantRequest(request), contextAccessor.GetRequiredContext(), cancellationToken);
 
-        return Results.Ok(new ChatResponse
-        {
-            Answer = response.Answer,
-            ConversationId = response.ConversationId,
-            ExecutionResults = response.ExecutionResults,
-            PendingApprovals = response.PendingApprovals.Select(ToApprovalResponse).ToArray(),
-            CorrelationId = CorrelationMiddleware.GetCorrelationId(httpContext)
-        });
+        return Results.Ok(PublicProjections.Chat(response, CorrelationMiddleware.GetCorrelationId(httpContext), sanitizer));
     }
 
     private static async Task StreamAsync(
         ChatRequest request,
         HttpExecutionContextAccessor contextAccessor,
-        XrmAssistantService assistant,
+        IAssistantService assistant,
         IConfiguration configuration,
+        ToolRoutingOptions routingOptions,
+        ToolResultSanitizer sanitizer,
+        IOptions<JsonOptions> jsonOptions,
+        ILoggerFactory loggerFactory,
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
-        var validationError = ValidateRequest(request, configuration);
+        var validationError = ChatRequestValidator.Validate(request, configuration.GetValue("Api:MaxChatMessageLength", 256000), routingOptions);
         if (validationError is not null)
         {
             httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -71,44 +74,71 @@ public static class ChatEndpoints
         httpContext.Response.Headers.CacheControl = "no-cache";
         httpContext.Response.Headers.Connection = "keep-alive";
 
-        await foreach (var update in assistant.RunStreamingAsync(
-            ToAssistantRequest(request),
-            contextAccessor.GetRequiredContext(),
-            cancellationToken))
+        var correlationId = CorrelationMiddleware.GetCorrelationId(httpContext);
+        try
         {
-            var payload = JsonSerializer.Serialize(update);
-            await httpContext.Response.WriteAsync($"event: {update.Kind}\ndata: {payload}\n\n", cancellationToken);
-            await httpContext.Response.Body.FlushAsync(cancellationToken);
+            await foreach (var update in assistant.RunStreamingAsync(
+                ToAssistantRequest(request),
+                contextAccessor.GetRequiredContext(),
+                cancellationToken))
+            {
+                if ((update.Kind == AssistantStreamEventKind.Message && update.Message is null) ||
+                    (update.Kind == AssistantStreamEventKind.ToolResult && update.ToolExecution is null) ||
+                    (update.Kind == AssistantStreamEventKind.ApprovalRequired && update.Approval is null) ||
+                    (update.Kind == AssistantStreamEventKind.Completed && update.Response is null))
+                    throw new InvalidOperationException("The assistant emitted an incomplete stream event.");
+
+                var eventName = update.Kind switch
+                {
+                    AssistantStreamEventKind.Message => "message",
+                    AssistantStreamEventKind.ToolResult => "toolResult",
+                    AssistantStreamEventKind.ApprovalRequired => "approvalRequired",
+                    AssistantStreamEventKind.Completed => "completed",
+                    _ => throw new InvalidOperationException("Unsupported stream event.")
+                };
+                var publicEvent = new ChatStreamResponse
+                {
+                    Text = update.Message,
+                    ToolExecution = update.ToolExecution is null ? null : PublicProjections.Execution(update.ToolExecution, sanitizer),
+                    Approval = update.Approval is null ? null : PublicProjections.Approval(update.Approval),
+                    Response = update.Response is null ? null : PublicProjections.Chat(update.Response, correlationId, sanitizer),
+                    CorrelationId = correlationId
+                };
+                await WriteEventAsync(httpContext, eventName, publicEvent, jsonOptions.Value.SerializerOptions, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A disconnected caller cannot receive another event; recovery evidence is phase 4 work.
+        }
+        catch (Exception exception) when (httpContext.Response.HasStarted)
+        {
+            loggerFactory.CreateLogger("XrmAgent.Stream").LogWarning("Stream failed with {ExceptionType}; correlation ID {CorrelationId}",
+                exception.GetType().Name, correlationId);
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await WriteEventAsync(httpContext, "error", new ChatStreamResponse { Code = "stream_failed", CorrelationId = correlationId },
+                        jsonOptions.Value.SerializerOptions, cancellationToken);
+                }
+                catch (Exception writeException) when (writeException is IOException or OperationCanceledException)
+                {
+                    // The connection may already be closed; never attempt to replace SSE with JSON.
+                }
+            }
         }
     }
 
-    private static string? ValidateRequest(ChatRequest request, IConfiguration configuration)
+    private static async Task WriteEventAsync(HttpContext context, string eventName, ChatStreamResponse payload,
+        JsonSerializerOptions options, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.Message))
-        {
-            return "A chat message is required.";
-        }
-
-        var maximumLength = configuration.GetValue("Api:MaxChatMessageLength", 256000);
-        if (request.Message.Length > maximumLength)
-        {
-            return $"A chat message cannot exceed {maximumLength} characters.";
-        }
-
-        return string.IsNullOrWhiteSpace(request.EnvironmentId)
-            ? "An environment ID is required."
-            : null;
+        var json = JsonSerializer.Serialize(payload, options);
+        await context.Response.WriteAsync($"event: {eventName}\ndata: {json}\n\n", cancellationToken);
+        await context.Response.Body.FlushAsync(cancellationToken);
     }
 
     private static AssistantTurnRequest ToAssistantRequest(ChatRequest request) =>
         new(request.Message, request.ConversationId, request.EnvironmentId, request.PluginHints);
 
-    private static ApprovalResponse ToApprovalResponse(XrmAgent.Core.Models.ApprovalRequest approval) =>
-        new()
-        {
-            ApprovalId = approval.ApprovalId,
-            Decision = approval.Decision,
-            ExpiresAt = approval.ExpiresAt,
-            IsConsumed = approval.IsConsumed
-        };
 }

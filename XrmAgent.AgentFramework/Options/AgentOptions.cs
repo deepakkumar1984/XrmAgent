@@ -3,6 +3,8 @@ namespace XrmAgent.AgentFramework.Options;
 /// <summary>Defines host-enforced limits for an assistant turn and each tool operation.</summary>
 public sealed class AgentOptions
 {
+    /// <summary>Smallest limit that can contain a valid sanitized result envelope.</summary>
+    public const int MinimumToolResultBytes = 256;
     /// <summary>Gets or sets the maximum number of tool calls permitted in one assistant turn.</summary>
     public int MaxToolCallsPerTurn { get; init; } = 20;
 
@@ -23,7 +25,8 @@ public sealed class AgentOptions
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxToolCallsPerTurn);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxTurnDurationSeconds);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxToolResultBytes);
+        if (MaxToolResultBytes < MinimumToolResultBytes)
+            throw new ArgumentOutOfRangeException(nameof(MaxToolResultBytes), $"The result limit must be at least {MinimumToolResultBytes} bytes.");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxToolArgumentBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSerializedSessionBytes);
     }

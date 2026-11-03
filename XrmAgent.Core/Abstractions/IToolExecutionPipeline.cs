@@ -15,4 +15,13 @@ public interface IToolExecutionPipeline
         ToolInvocation invocation,
         PluginExecutionContext context,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Parses bounded raw JSON and accounts for malformed attempted calls before dispatch.</summary>
+    Task<ToolResult> ExecuteRawAsync(
+        Guid invocationId,
+        string toolName,
+        ReadOnlyMemory<byte> arguments,
+        string conversationId,
+        PluginExecutionContext context,
+        CancellationToken cancellationToken = default);
 }

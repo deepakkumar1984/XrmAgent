@@ -55,20 +55,75 @@ public sealed class ToolBoundaryTests
     }
 
     [Fact]
-    public void Sanitize_ReplacesOversizedResultsWithASafeTruncationNotice()
+    public void Sanitize_ReplacesOversizedResultsWithABoundedEnvelope()
     {
         var sanitizer = new ToolResultSanitizer(new AgentOptions
         {
-            MaxToolResultBytes = 10
+            MaxToolResultBytes = AgentOptions.MinimumToolResultBytes
         });
-        using var document = JsonDocument.Parse("""{"value":"this result is too large"}""");
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(new { value = new string('x', 1_000) }));
 
         var result = sanitizer.Sanitize(new ToolResult(ToolResultStatus.Success, document.RootElement));
 
         Assert.True(result.IsTruncated);
-        Assert.Equal(
-            "The tool result exceeded the output limit. Use a continuation token or a narrower query.",
-            result.Data!.Value.GetProperty("notice").GetString());
+        Assert.Null(result.Data);
+        Assert.True(JsonSerializer.SerializeToUtf8Bytes(result, XrmJson.Options).Length <= AgentOptions.MinimumToolResultBytes);
+    }
+
+    [Fact]
+    public void Sanitize_BoundsAnEnvelopeWithNoDataAndUntrustedMetadata()
+    {
+        var sanitizer = new ToolResultSanitizer(new AgentOptions { MaxToolResultBytes = AgentOptions.MinimumToolResultBytes });
+        var result = sanitizer.Sanitize(new ToolResult(ToolResultStatus.Failed, errorCode: new string('s', 5_000), continuationToken: new string('t', 5_000)));
+
+        Assert.Equal("tool_execution_failed", result.ErrorCode);
+        Assert.Null(result.ContinuationToken);
+        Assert.True(result.IsTruncated);
+        Assert.True(JsonSerializer.SerializeToUtf8Bytes(result, XrmJson.Options).Length <= AgentOptions.MinimumToolResultBytes);
+    }
+
+    [Fact]
+    public void Sanitize_FallbackFitsForEveryStatusAndRetainsApprovalId()
+    {
+        var sanitizer = new ToolResultSanitizer(new AgentOptions { MaxToolResultBytes = AgentOptions.MinimumToolResultBytes });
+        using var data = JsonDocument.Parse(JsonSerializer.Serialize(new { text = new string('x', 2_000) }));
+        var approvalId = Guid.NewGuid();
+        foreach (var status in Enum.GetValues<ToolResultStatus>())
+        {
+            var result = sanitizer.Sanitize(new ToolResult(status, data.RootElement, "tool_execution_failed",
+                new string('t', 1_000), approvalId: approvalId));
+            Assert.True(result.IsTruncated);
+            Assert.Equal(approvalId, result.ApprovalId);
+            Assert.True(JsonSerializer.SerializeToUtf8Bytes(result, XrmJson.Options).Length <= AgentOptions.MinimumToolResultBytes);
+        }
+    }
+
+    [Fact]
+    public void Sanitize_OmitsDuplicateOrExcessivelyNestedResultData()
+    {
+        var sanitizer = new ToolResultSanitizer(new AgentOptions { MaxToolResultBytes = 256 });
+        using var duplicate = JsonDocument.Parse("""{"name":"first","name":"second"}""");
+        var nestedJson = string.Concat(Enumerable.Repeat("[", 40)) + "1" + string.Concat(Enumerable.Repeat("]", 40));
+        using var nested = JsonDocument.Parse(nestedJson, new JsonDocumentOptions { MaxDepth = 64 });
+        foreach (var data in new[] { duplicate.RootElement, nested.RootElement })
+        {
+            var result = sanitizer.Sanitize(new ToolResult(ToolResultStatus.Success, data));
+            Assert.Null(result.Data);
+            Assert.True(result.IsTruncated);
+            Assert.True(JsonSerializer.SerializeToUtf8Bytes(result, XrmJson.Options).Length <= 256);
+        }
+    }
+
+    [Fact]
+    public void Sanitize_OmitsVeryLargeDataWithABoundedFallback()
+    {
+        var sanitizer = new ToolResultSanitizer(new AgentOptions { MaxToolResultBytes = 256 });
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(new { text = new string('x', 1_000_000) }));
+        var result = sanitizer.Sanitize(new ToolResult(ToolResultStatus.Success, document.RootElement));
+
+        Assert.Null(result.Data);
+        Assert.True(result.IsTruncated);
+        Assert.True(JsonSerializer.SerializeToUtf8Bytes(result, XrmJson.Options).Length <= 256);
     }
 
     private static ToolDescriptor CreateDescriptor(string schema)

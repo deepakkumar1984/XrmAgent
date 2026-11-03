@@ -32,5 +32,8 @@ public sealed class AgentFactoryRoutingTests
     {
         public Task<ToolResult> ExecuteAsync(ToolInvocation invocation, PluginExecutionContext context, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("No tool should be invoked.");
+        public Task<ToolResult> ExecuteRawAsync(Guid id, string name, ReadOnlyMemory<byte> arguments, string conversationId,
+            PluginExecutionContext context, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("No tool should be invoked.");
     }
 }

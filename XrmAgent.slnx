@@ -6,6 +6,7 @@
   <Folder Name="/Tests/">
     <Project Path="ScratchPad/ScratchPad.csproj" />
     <Project Path="Tests/XrmAgent.AgentFramework.Tests/XrmAgent.AgentFramework.Tests.csproj" />
+    <Project Path="Tests/XrmAgent.Api.Tests/XrmAgent.Api.Tests.csproj" />
     <Project Path="Tests/XrmAgent.Router.Tests/XrmAgent.Router.Tests.csproj" />
   </Folder>
   <Project Path="XrmAgent.AgentFramework/XrmAgent.AgentFramework.csproj" Id="6af70d16-8d7e-45c8-a7d9-9f3c757ad9a2" />

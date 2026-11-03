@@ -2,12 +2,15 @@ using XrmAgent.Api.Contracts;
 using XrmAgent.Api.Security;
 using XrmAgent.Core.Abstractions;
 using XrmAgent.Core.Models;
+using XrmAgent.AgentFramework.Options;
+using XrmAgent.AgentFramework.Conversations;
 
 namespace XrmAgent.Api.Endpoints;
 
 /// <summary>Registers owner- and environment-bound conversation routes.</summary>
 public static class ConversationEndpoints
 {
+    private const int MaximumContinuationTokenLength = 2048;
     /// <summary>Maps clean-session creation, paged loading, history, and deletion routes.</summary>
     public static IEndpointRouteBuilder MapConversationEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -49,6 +52,7 @@ public static class ConversationEndpoints
             concurrencyVersion: 0,
             title: request.Title);
         var savedRecord = await store.SaveAsync(record, expectedVersion: -1, cancellationToken);
+        ConversationService.ValidateConversationBoundary(savedRecord, context);
 
         return Results.Created(
             $"/api/conversations/{savedRecord.ConversationId}",
@@ -61,6 +65,7 @@ public static class ConversationEndpoints
         string? continuationToken,
         HttpExecutionContextAccessor contextAccessor,
         IConversationStore store,
+        ConversationContextOptions options,
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
@@ -69,15 +74,17 @@ public static class ConversationEndpoints
             return ApiResults.Validation(httpContext, "An environment ID is required.");
         }
 
-        if (pageSize is <= 0 or > 100)
+        if (pageSize <= 0 || pageSize > options.MaxHistoryPageSize)
         {
-            return ApiResults.Validation(httpContext, "Page size must be between 1 and 100.");
+            return ApiResults.Validation(httpContext, $"Page size must be between 1 and {options.MaxHistoryPageSize}.");
         }
+        if (continuationToken?.Length > MaximumContinuationTokenLength)
+            return ApiResults.Validation(httpContext, "The continuation token is too long.");
 
         contextAccessor.SetAuthorizedEnvironment(environmentId);
         var page = await store.ListAsync(
             contextAccessor.GetRequiredContext(),
-            pageSize ?? 25,
+            pageSize ?? Math.Min(25, options.MaxHistoryPageSize),
             continuationToken,
             cancellationToken);
 
@@ -102,7 +109,9 @@ public static class ConversationEndpoints
         }
 
         contextAccessor.SetAuthorizedEnvironment(environmentId);
-        var record = await store.LoadAsync(id, contextAccessor.GetRequiredContext(), cancellationToken);
+        var context = contextAccessor.GetRequiredContext();
+        var record = await store.LoadAsync(id, context, cancellationToken);
+        if (record is not null) ConversationService.ValidateConversationBoundary(record, context);
 
         return record is null
             ? ApiResults.NotFound(httpContext, "The conversation was not found.")
@@ -116,6 +125,7 @@ public static class ConversationEndpoints
         string? continuationToken,
         HttpExecutionContextAccessor contextAccessor,
         IConversationStore store,
+        ConversationContextOptions options,
         HttpContext httpContext,
         CancellationToken cancellationToken)
     {
@@ -124,16 +134,22 @@ public static class ConversationEndpoints
             return ApiResults.Validation(httpContext, "An environment ID is required.");
         }
 
-        if (pageSize is <= 0 or > 100)
+        if (pageSize <= 0 || pageSize > options.MaxHistoryPageSize)
         {
-            return ApiResults.Validation(httpContext, "Page size must be between 1 and 100.");
+            return ApiResults.Validation(httpContext, $"Page size must be between 1 and {options.MaxHistoryPageSize}.");
         }
+        if (continuationToken?.Length > MaximumContinuationTokenLength)
+            return ApiResults.Validation(httpContext, "The continuation token is too long.");
 
         contextAccessor.SetAuthorizedEnvironment(environmentId);
+        var context = contextAccessor.GetRequiredContext();
+        var record = await store.LoadAsync(id, context, cancellationToken);
+        if (record is null) return ApiResults.NotFound(httpContext, "The conversation was not found.");
+        ConversationService.ValidateConversationBoundary(record, context);
         var page = await store.LoadHistoryAsync(
             id,
-            contextAccessor.GetRequiredContext(),
-            pageSize ?? 100,
+            context,
+            pageSize ?? Math.Min(100, options.MaxHistoryPageSize),
             continuationToken,
             cancellationToken);
 
@@ -160,7 +176,11 @@ public static class ConversationEndpoints
         }
 
         contextAccessor.SetAuthorizedEnvironment(environmentId);
-        var deleted = await store.DeleteAsync(id, contextAccessor.GetRequiredContext(), cancellationToken);
+        var context = contextAccessor.GetRequiredContext();
+        var record = await store.LoadAsync(id, context, cancellationToken);
+        if (record is null) return ApiResults.NotFound(httpContext, "The conversation was not found.");
+        ConversationService.ValidateConversationBoundary(record, context);
+        var deleted = await store.DeleteAsync(id, context, cancellationToken);
         return deleted ? Results.NoContent() : ApiResults.NotFound(httpContext, "The conversation was not found.");
     }
 

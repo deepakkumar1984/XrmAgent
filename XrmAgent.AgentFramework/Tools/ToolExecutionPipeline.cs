@@ -57,13 +57,49 @@ public sealed class ToolExecutionPipeline : IToolExecutionPipeline
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
 
+        try
+        {
+            // Every attempted call consumes budget, even an unknown, blocked, or invalid call.
+            _budget.ReserveCall();
+        }
+        catch (ToolExecutionBudgetExceededException)
+        {
+            return await RecordOutcomeAsync(
+                invocation,
+                new ToolResult(ToolResultStatus.Failed, errorCode: "execution_budget_exhausted"),
+                context,
+                cancellationToken);
+        }
+
+        return await ExecuteReservedAsync(invocation, context, cancellationToken);
+    }
+
+    private async Task<ToolResult> ExecuteReservedAsync(ToolInvocation invocation, PluginExecutionContext context, CancellationToken cancellationToken)
+    {
         ToolDescriptor tool;
-        ToolInvocation canonicalInvocation;
         try
         {
             tool = _registry.GetRequiredTool(invocation.ToolName);
+        }
+        catch (ToolValidationException)
+        {
+            return await RecordOutcomeAsync(invocation,
+                new ToolResult(ToolResultStatus.ValidationFailed, errorCode: "invalid_tool_arguments"), context, cancellationToken);
+        }
+
+        if (!ToolOperationPolicy.IsAllowed(tool.OperationKind))
+        {
+            return await RecordOutcomeAsync(
+                invocation,
+                new ToolResult(ToolResultStatus.Forbidden, errorCode: "writes_disabled"),
+                context,
+                cancellationToken);
+        }
+
+        ToolInvocation canonicalInvocation;
+        try
+        {
             canonicalInvocation = CanonicalizeInvocation(invocation, tool, context);
-            _budget.ReserveCall();
             await _authorizationService.AuthorizeAsync(tool, context, cancellationToken);
         }
         catch (ToolValidationException)
@@ -82,14 +118,6 @@ public sealed class ToolExecutionPipeline : IToolExecutionPipeline
                 context,
                 cancellationToken);
         }
-        catch (ToolExecutionBudgetExceededException)
-        {
-            return await RecordOutcomeAsync(
-                invocation,
-                new ToolResult(ToolResultStatus.Failed, errorCode: "execution_budget_exhausted"),
-                context,
-                cancellationToken);
-        }
 
         if (tool.RequiresApproval)
         {
@@ -100,7 +128,7 @@ public sealed class ToolExecutionPipeline : IToolExecutionPipeline
                 {
                     ApprovalDecision.Rejected => new ToolResult(ToolResultStatus.Forbidden, errorCode: "approval_rejected"),
                     ApprovalDecision.Expired => new ToolResult(ToolResultStatus.Forbidden, errorCode: "approval_expired"),
-                    _ => new ToolResult(ToolResultStatus.ApprovalRequired, errorCode: "approval_required")
+                    _ => new ToolResult(ToolResultStatus.ApprovalRequired, errorCode: "approval_required", approvalId: approval.ApprovalId)
                 };
                 return await RecordOutcomeAsync(canonicalInvocation, approvalResult, context, cancellationToken);
             }
@@ -163,6 +191,36 @@ public sealed class ToolExecutionPipeline : IToolExecutionPipeline
         }
 
         return await RecordOutcomeAsync(canonicalInvocation, result, context, CancellationToken.None);
+    }
+
+    /// <summary>Rejects malformed or oversized raw JSON while still reserving one attempted-call budget.</summary>
+    public async Task<ToolResult> ExecuteRawAsync(Guid invocationId, string toolName, ReadOnlyMemory<byte> arguments,
+        string conversationId, PluginExecutionContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        // Raw rejected input is never recorded. The empty object is only an audit placeholder.
+        using var empty = JsonDocument.Parse("{}");
+        var rejected = new ToolInvocation(invocationId, toolName, empty.RootElement, conversationId);
+        try { _budget.ReserveCall(); }
+        catch (ToolExecutionBudgetExceededException)
+        {
+            return await RecordOutcomeAsync(rejected, new ToolResult(ToolResultStatus.Failed, errorCode: "execution_budget_exhausted"), context, cancellationToken);
+        }
+
+        JsonElement parsed;
+        try
+        {
+            if (arguments.Length > _options.MaxToolArgumentBytes) throw new JsonException("Arguments exceed the configured limit.");
+            using var document = JsonDocument.Parse(arguments, new JsonDocumentOptions { MaxDepth = 32 });
+            parsed = document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return await RecordOutcomeAsync(rejected, new ToolResult(ToolResultStatus.ValidationFailed, errorCode: "invalid_tool_arguments"), context, cancellationToken);
+        }
+
+        return await ExecuteReservedAsync(new ToolInvocation(invocationId, toolName, parsed, conversationId), context, cancellationToken);
     }
 
     private ToolInvocation CanonicalizeInvocation(

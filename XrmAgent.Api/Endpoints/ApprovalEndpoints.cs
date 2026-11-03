@@ -34,7 +34,7 @@ public static class ApprovalEndpoints
             contextAccessor.GetRequiredContext(),
             cancellationToken);
 
-        return Results.Ok(pendingApprovals.Select(ToResponse));
+        return Results.Ok(pendingApprovals.Select(PublicProjections.Approval));
     }
 
     private static async Task<IResult> DecideAsync(
@@ -63,15 +63,6 @@ public static class ApprovalEndpoints
             contextAccessor.GetRequiredContext(),
             cancellationToken);
 
-        return Results.Ok(ToResponse(approval));
+        return Results.Ok(PublicProjections.Approval(approval));
     }
-
-    private static ApprovalResponse ToResponse(ApprovalRequest approval) =>
-        new()
-        {
-            ApprovalId = approval.ApprovalId,
-            Decision = approval.Decision,
-            ExpiresAt = approval.ExpiresAt,
-            IsConsumed = approval.IsConsumed
-        };
 }

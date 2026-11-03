@@ -1,9 +1,10 @@
-﻿using PowerAgentBox;
-using System.Security.Cryptography;
+using System.Text.Json;
+using XrmAgent.Core.Models;
 
-var secretKey = RandomNumberGenerator.GetHexString(32); // Generates a 32-byte (256-bit) key in hex format
-
-var encryptedText = Utils.Encrypt("Hello, World!", secretKey);
-var decryptedText = Utils.Decrypt(encryptedText, secretKey);
-
-Console.WriteLine(decryptedText);
+// Configuration contains a reference; the secret itself is resolved by Infrastructure at runtime.
+var settings = new EnvironmentSettings
+{
+    EnvironmentId = "example-environment",
+    ModelCredentialReference = "env:XRM_AGENT_SECRET_MODEL"
+};
+Console.WriteLine(JsonSerializer.Serialize(settings, XrmJson.Options));

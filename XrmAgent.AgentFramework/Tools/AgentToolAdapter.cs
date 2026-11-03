@@ -79,10 +79,19 @@ public sealed class AgentToolFunction : IAssistantTool
         JsonElement arguments,
         CancellationToken cancellationToken = default)
     {
+        var invocationId = Guid.NewGuid();
         var result = await _pipeline.ExecuteAsync(
-            new ToolInvocation(Guid.NewGuid(), Name, arguments, _conversationId),
+            new ToolInvocation(invocationId, Name, arguments, _conversationId),
             _context,
             cancellationToken);
-        return new ToolExecutionRecord(Name, result);
+        return new ToolExecutionRecord(Name, result, invocationId);
+    }
+
+    /// <summary>Passes raw model arguments through bounded parsing and the same guarded pipeline.</summary>
+    public async Task<ToolExecutionRecord> InvokeRawAsync(ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken = default)
+    {
+        var invocationId = Guid.NewGuid();
+        var result = await _pipeline.ExecuteRawAsync(invocationId, Name, arguments, _conversationId, _context, cancellationToken);
+        return new ToolExecutionRecord(Name, result, invocationId);
     }
 }

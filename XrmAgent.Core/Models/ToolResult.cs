@@ -11,13 +11,15 @@ public sealed class ToolResult
         JsonElement? data = null,
         string? errorCode = null,
         string? continuationToken = null,
-        bool isTruncated = false)
+        bool isTruncated = false,
+        Guid? approvalId = null)
     {
         Status = status;
         Data = data?.Clone();
         ErrorCode = errorCode;
         ContinuationToken = continuationToken;
         IsTruncated = isTruncated;
+        ApprovalId = approvalId;
     }
 
     /// <summary>Gets the terminal or pending state of the operation.</summary>
@@ -34,4 +36,7 @@ public sealed class ToolResult
 
     /// <summary>Gets whether data was shortened to meet the configured output limit.</summary>
     public bool IsTruncated { get; }
+
+    /// <summary>Gets the public approval reference, when this result requires a decision.</summary>
+    public Guid? ApprovalId { get; }
 }

@@ -25,13 +25,15 @@ public sealed class AssistantStreamEvent
     public AssistantStreamEvent(
         AssistantStreamEventKind kind,
         string? message = null,
-        ToolResult? toolResult = null,
-        ApprovalRequest? approval = null)
+        ToolExecutionRecord? toolExecution = null,
+        ApprovalRequest? approval = null,
+        AssistantTurnResponse? response = null)
     {
         Kind = kind;
         Message = message;
-        ToolResult = toolResult;
+        ToolExecution = toolExecution;
         Approval = approval;
+        Response = response;
     }
 
     /// <summary>Gets the application-defined event category.</summary>
@@ -41,8 +43,11 @@ public sealed class AssistantStreamEvent
     public string? Message { get; }
 
     /// <summary>Gets an optional sanitized tool result.</summary>
-    public ToolResult? ToolResult { get; }
+    public ToolExecutionRecord? ToolExecution { get; }
 
     /// <summary>Gets an optional pending approval record.</summary>
     public ApprovalRequest? Approval { get; }
+
+    /// <summary>Gets the canonical response after a completed turn is persisted.</summary>
+    public AssistantTurnResponse? Response { get; }
 }

@@ -22,7 +22,7 @@ public sealed class AgentToolAttribute : Attribute
     public string Category { get; init; } = string.Empty;
 
     /// <summary>Gets or sets whether the tool reads data or can change it.</summary>
-    public ToolOperationKind OperationKind { get; init; } = ToolOperationKind.Read;
+    public ToolOperationKind OperationKind { get; init; } = ToolOperationKind.Unspecified;
 
     /// <summary>Gets or sets the application policy required to run this function.</summary>
     public string RequiredPolicy { get; init; } = string.Empty;

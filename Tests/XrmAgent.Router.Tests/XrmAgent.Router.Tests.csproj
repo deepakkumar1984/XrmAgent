@@ -25,6 +25,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <ProjectReference Include="..\..\XrmAgent.Router\XrmAgent.Router.csproj" />
+    <None Update="RoutingEvaluationCases.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

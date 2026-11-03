@@ -30,11 +30,12 @@ public sealed class ExceptionHandlingMiddleware
         {
             var (statusCode, code, message) = MapException(exception);
             _logger.LogError(
-                exception,
-                "Request failed with {ErrorCode}. Correlation ID: {CorrelationId}",
+                "Request failed with {ErrorCode} ({ExceptionType}). Correlation ID: {CorrelationId}",
                 code,
+                exception.GetType().Name,
                 CorrelationMiddleware.GetCorrelationId(context));
 
+            context.Response.Clear();
             context.Response.StatusCode = statusCode;
             await context.Response.WriteAsJsonAsync(new ApiError
             {
@@ -49,13 +50,21 @@ public sealed class ExceptionHandlingMiddleware
     {
         ToolValidationException => (StatusCodes.Status400BadRequest, "validation_failed", "The request did not pass validation."),
         UnauthorizedAccessException => (StatusCodes.Status403Forbidden, "forbidden", "You are not authorized to perform this operation."),
+        ConversationNotFoundException => (StatusCodes.Status404NotFound, "not_found", "The conversation was not found."),
+        ConversationConflictException => (StatusCodes.Status409Conflict, "conversation_conflict", "The conversation is busy or has changed."),
+        BadHttpRequestException badRequest when badRequest.StatusCode == StatusCodes.Status413PayloadTooLarge =>
+            (StatusCodes.Status413PayloadTooLarge, "request_too_large", "The request body exceeds the configured limit."),
+        BadHttpRequestException badRequest when badRequest.StatusCode == StatusCodes.Status400BadRequest =>
+            (StatusCodes.Status400BadRequest, "validation_failed", "The request did not pass validation."),
+        BadHttpRequestException badRequest when badRequest.StatusCode == StatusCodes.Status415UnsupportedMediaType =>
+            (StatusCodes.Status415UnsupportedMediaType, "unsupported_media_type", "The request content type is not supported."),
         ApiServiceUnavailableException => (
             StatusCodes.Status503ServiceUnavailable,
             "service_unavailable",
             "The requested service is not configured."),
-        ToolExecutionException executionException => (
+        ToolExecutionException => (
             StatusCodes.Status500InternalServerError,
-            executionException.ErrorCode,
+            "tool_execution_failed",
             "The requested operation could not be completed."),
         _ => (StatusCodes.Status500InternalServerError, "internal_error", "An unexpected error occurred.")
     };

@@ -1,4 +1,3 @@
-using System.Text;
 using XrmAgent.AgentFramework.Conversations;
 using XrmAgent.Core.Abstractions;
 using XrmAgent.Core.Models;
@@ -6,7 +5,7 @@ using XrmAgent.Core.Models;
 namespace XrmAgent.AgentFramework.Agents;
 
 /// <summary>Coordinates one owner-bound assistant turn without embedding provider SDK code.</summary>
-public sealed class XrmAssistantService
+public sealed class XrmAssistantService : IAssistantService
 {
     private readonly ConversationService _conversationService;
     private readonly IToolRouter _toolRouter;
@@ -61,7 +60,7 @@ public sealed class XrmAssistantService
         return new AssistantTurnResponse(
             runtimeResult.Answer,
             savedRecord.ConversationId,
-            runtimeResult.ToolExecutions.Select(execution => execution.Result).ToArray(),
+            runtimeResult.ToolExecutions,
             runtimeResult.PendingApprovals);
     }
 
@@ -89,8 +88,6 @@ public sealed class XrmAssistantService
             context,
             turnState.Record.ConversationId,
             cancellationToken);
-        var answer = new StringBuilder();
-
         await foreach (var runtimeEvent in _runtime.RunStreamingAsync(
             CreateRuntimeRequest(configuration, turnState, request, context),
             cancellationToken)
@@ -101,7 +98,6 @@ public sealed class XrmAssistantService
                 case AssistantRuntimeEventKind.Message:
                     if (runtimeEvent.Message is not null)
                     {
-                        answer.Append(runtimeEvent.Message);
                         yield return new AssistantStreamEvent(
                             AssistantStreamEventKind.Message,
                             message: runtimeEvent.Message);
@@ -111,7 +107,7 @@ public sealed class XrmAssistantService
                 case AssistantRuntimeEventKind.ToolExecution when runtimeEvent.ToolExecution is not null:
                     yield return new AssistantStreamEvent(
                         AssistantStreamEventKind.ToolResult,
-                        toolResult: runtimeEvent.ToolExecution.Result);
+                        toolExecution: runtimeEvent.ToolExecution);
                     break;
                 case AssistantRuntimeEventKind.ApprovalRequired when runtimeEvent.Approval is not null:
                     yield return new AssistantStreamEvent(
@@ -120,17 +116,17 @@ public sealed class XrmAssistantService
                     break;
                 case AssistantRuntimeEventKind.Completed when runtimeEvent.CompletedResult is not null:
                     var completed = runtimeEvent.CompletedResult;
-                    var finalAnswer = answer.Length == 0 ? completed.Answer : answer.ToString();
                     var savedRecord = await _conversationService.AppendTurnAsync(
                         turnState,
                         request.Message,
-                        finalAnswer,
+                        completed.Answer,
                         completed.SessionState,
                         completed.ToolExecutions,
                         cancellationToken);
                     yield return new AssistantStreamEvent(
                         AssistantStreamEventKind.Completed,
-                        message: savedRecord.ConversationId);
+                        response: new AssistantTurnResponse(completed.Answer, savedRecord.ConversationId,
+                            completed.ToolExecutions, completed.PendingApprovals));
                     yield break;
                 default:
                     throw new InvalidOperationException("The assistant runtime emitted an invalid event.");

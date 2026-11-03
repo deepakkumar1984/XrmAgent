@@ -10,6 +10,9 @@ public sealed class RoutingRegistrationTests
 {
     [Theory]
     [InlineData("ToolRouting:MaxSelectedTools", "0")]
+    [InlineData("ToolRouting:MaxMessageLength", "0")]
+    [InlineData("ToolRouting:MaxPluginHints", "0")]
+    [InlineData("ToolRouting:MaxPluginHintLength", "0")]
     [InlineData("ToolRouting:MaxSelectedSchemaBytes", "0")]
     [InlineData("ToolRouting:MaxFallbackTools", "-1")]
     [InlineData("ToolRouting:MinimumConfidence", "NaN")]
@@ -85,6 +88,28 @@ public sealed class RoutingRegistrationTests
         Assert.Equal(15, options.MaxSelectedTools);
         Assert.Equal(3, options.MaxFallbackTools);
         Assert.True(options.AllowMultiplePlugins);
+    }
+
+    [Fact]
+    public async Task ConfigurationCannotEnableWritesBeforeControlledWriteSupportExists()
+    {
+        var configuration = Configuration(new()
+        {
+            ["Agent:EnableWriteTools"] = "true",
+            ["ToolRouting:EnableWriteTools"] = "true"
+        });
+        var services = new ServiceCollection();
+        services.AddSingleton<IToolRegistry>(new RoutingTestCatalog());
+        services.AddScoped<IToolAuthorizationService>(_ => new RoutingTestAuthorization());
+        services.AddXrmToolRouting(configuration);
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var selection = await scope.ServiceProvider.GetRequiredService<IToolRouter>()
+            .SelectAsync("Assign a security role", new PluginExecutionContext("tenant", "caller", "environment", "correlation"),
+                [], ["security"], CancellationToken.None);
+
+        Assert.DoesNotContain("security_assign_role", selection.SelectedToolNames);
     }
 
     private static IConfiguration Configuration(Dictionary<string, string?> values) =>

@@ -262,7 +262,7 @@ XrmAgent/
 
 ### Repository-level files
 
-This tree describes the target layout. The current checkout uses `XrmAgent.slnx`, keeps projects at the repository root, and uses `Tests/`; no move into `src/` is required for the architecture. `global.json`, `Directory.Build.props`, and `Directory.Packages.props` are still proposed. Response-content models and the concrete runtime adapter added above are required additions, not existing implementations.
+This tree describes the target layout. The current checkout uses `XrmAgent.slnx`, keeps projects at the repository root, and uses `Tests/`; no move into `src/` is required for the architecture. `global.json` now pins SDK 10.0.401; `Directory.Build.props` and `Directory.Packages.props` remain proposed. Response-content models and the concrete runtime adapter added above are required additions, not existing implementations.
 
 - `global.json`: pins the supported .NET SDK selected by the team.
 - `Directory.Build.props`: common nullable, analyzer, and build settings.
@@ -476,6 +476,8 @@ Apply this custom attribute to a public tool method. Suggested properties:
 
 Do not duplicate argument schema manually in the attribute. Derive it from typed parameters and validate the generated schema.
 
+The current attribute defaults to `Unspecified`, and `ToolDescriptor` rejects unspecified or invalid operation kinds. Authors must explicitly classify methods. The phase 1 host policy allows only classified reads; this metadata does not prove that an implementation is actually read-only, so plugin code and credentials still require review.
+
 ## 6. API files and functions
 
 ### `Program.cs`
@@ -667,6 +669,8 @@ Defines scope, safe tool usage, handling of ambiguity, explicit environment boun
 
 ### 7.1 Implementation review through section 7 — 30 October 2026
 
+**Current status note, 3 November 2026:** The dated table and findings below describe the earlier snapshot. Router and Registry now reference Core, and standard and streaming assistant turns forward plugin hints. Phases 0–3 of the accompanying review add a read-only operation policy, bounded schema/result validation, secret-reference handling, safer public HTTP/SSE projections and local tests. The concrete runtime, registry, stores, provider, durable interruption state and other section 7 gaps remain unfinished. See `XrmAgent_Review_and_Implementation_Plan.md`, `docs/tool-schema.md` and `docs/api-contract.md` for current behavior and limitations.
+
 **Assessment at review:** The Core boundaries and orchestration scaffolding are established, but sections 1–7 are not a completed runnable vertical slice. This snapshot precedes the section 8 implementation recorded below. The response-content contracts above are proposed corrections from this review; the current code still has the three-role, text-only transcript model.
 
 | Sections | Status at review |
@@ -732,11 +736,14 @@ Defines maximum selected tools, confidence thresholds, enabled categories, and o
 
 **Status:** Section 8 is implemented. The API registers the real scoped `IToolRouter`; scorer and policy services are stateless singletons. Router and Registry now reference Core, resolving the project-reference build failure recorded in section 7.1. Registry, Infrastructure, and the provider runtime still require their respective implementations before complete chat execution is available.
 
-Scoring normalizes casing, compound names, common plurals, and Dataverse synonyms. Distinct subject matches contribute 3 for plugin/tool-name terms, 2 for plugin tags/categories, and 1 for descriptions; each term contributes only its strongest match. Confidence is `evidence / (evidence + 2)`. An authorized exact plugin hint supplies a 0.9 preference; relevant authorized follow-up context supplies 0.6. Tool-specific subject/action relevance breaks ties, followed by ordinal tool name. These are initial deterministic heuristics to evaluate against representative requests, not provider guarantees.
+Scoring normalizes casing, compound names, common plurals, and Dataverse synonyms. Distinct subject matches contribute 3 for plugin/tool-name terms, 2 for plugin tags/categories, and 1 for descriptions; each term contributes only its strongest match. Confidence is `evidence / (evidence + 2)`. An authorized exact plugin hint supplies a 0.9 preference; relevant authorized follow-up context supplies 0.6. Normal selection also requires tool-specific subject evidence or relevant follow-up context: a hint alone leads to a safe fallback. Tool-specific subject/action relevance breaks ties, followed by ordinal tool name. The shared phase 1 policy excludes writes from routing and rejects them again in the execution pipeline. These are initial deterministic heuristics, not authorization or provider guarantees.
 
 | Setting | Default | Behavior |
 |---|---|---|
 | `MaxSelectedTools` | `15` | Global cap including all companion functions. |
+| `MaxMessageLength` | `256000` | Maximum number of characters accepted for routing. |
+| `MaxPluginHints` | `20` | Maximum number of untrusted plugin preferences. |
+| `MaxPluginHintLength` | `100` | Maximum length of one plugin preference. |
 | `MaxSelectedSchemaBytes` | `65536` | Maximum estimated UTF-8 bytes of the selected public definitions and enclosing array. |
 | `MinimumConfidence` | `0.5` | Normal routing threshold; must be finite, greater than zero, and at most one. |
 | `AllowMultiplePlugins` | `true` | Allows mixed-plugin groups and reserves representation before filling capacity. |
@@ -1017,6 +1024,7 @@ The following illustrates custom metadata and the supported standard description
     Category = "Security",
     Description = "List Dataverse security roles by name or business unit.",
     RequiredPolicy = "Security.Read",
+    OperationKind = ToolOperationKind.Read,
     RequiresApproval = false)]
 [Description("List security role summaries. Does not modify roles.")]
 public Task<ToolResult> ExecuteAsync(

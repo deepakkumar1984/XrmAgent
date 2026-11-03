@@ -3,6 +3,15 @@ namespace XrmAgent.Router.Options;
 /// <summary>Defines host limits and metadata-based routing preferences.</summary>
 public sealed class ToolRoutingOptions
 {
+    /// <summary>Gets the maximum number of characters accepted in a routing message.</summary>
+    public int MaxMessageLength { get; init; } = 256_000;
+
+    /// <summary>Gets the maximum number of untrusted plugin preferences per request.</summary>
+    public int MaxPluginHints { get; init; } = 20;
+
+    /// <summary>Gets the maximum length of one untrusted plugin preference.</summary>
+    public int MaxPluginHintLength { get; init; } = 100;
+
     /// <summary>Gets the maximum number of functions, including required companions, selected per turn.</summary>
     public int MaxSelectedTools { get; init; } = 15;
 
@@ -36,6 +45,9 @@ public sealed class ToolRoutingOptions
     /// <summary>Rejects invalid limits, ambiguous configuration, and cyclic companion mappings at startup.</summary>
     public void Validate()
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxMessageLength);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPluginHints);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPluginHintLength);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSelectedTools);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSelectedSchemaBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxFallbackTools);

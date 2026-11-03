@@ -47,6 +47,7 @@ public static class DependencyInjection
         services.AddScoped<AgentFactory>();
         services.AddScoped<ConversationService>();
         services.AddScoped<XrmAssistantService>();
+        services.AddScoped<IAssistantService>(provider => provider.GetRequiredService<XrmAssistantService>());
 
         return services;
     }

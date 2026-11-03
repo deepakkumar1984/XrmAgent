@@ -61,13 +61,13 @@ public sealed class ToolCompanionTests
         var selection = await Router(CompanionCatalog(), options).SelectAsync("Compare columns", Context, [], CancellationToken.None);
 
         Assert.DoesNotContain("metadata_compare_columns", selection.SelectedToolNames);
-        Assert.Equal(2, selection.SelectedToolNames.Count);
+        Assert.Equal(["metadata_get_columns"], selection.SelectedToolNames);
     }
 
     [Fact]
     public async Task SelectAsync_RejectsTheEntireParentGroupWhenALookupSchemaExceedsTheBudget()
     {
-        var catalog = CompanionCatalog(JsonSerializer.Serialize(new { type = "object", description = new string('x', 4_096) }));
+        var catalog = CompanionCatalog(JsonSerializer.Serialize(new { type = "object", additionalProperties = false, description = new string('x', 4_096) }));
         var options = new ToolRoutingOptions
         {
             MaxSelectedSchemaBytes = 512,
@@ -133,6 +133,25 @@ public sealed class ToolCompanionTests
         Assert.True(selection.UsedFallback);
         Assert.DoesNotContain("metadata_compare_columns", selection.SelectedToolNames);
         Assert.Equal(2, selection.SelectedToolNames.Count);
+    }
+
+    [Fact]
+    public async Task SelectAsync_DoesNotLetAnUnusableHintHideOtherSafeFallbacks()
+    {
+        var catalog = new RoutingTestCatalog(
+        [
+            RoutingTestCatalog.Tool("security_compare_roles", "security", "Compare security roles"),
+            RoutingTestCatalog.Tool("metadata_get_tables", "metadata", "List entities")
+        ]);
+        var options = new ToolRoutingOptions
+        {
+            RequiredCompanions = new() { ["security_compare_roles"] = ["security_missing_lookup"] }
+        };
+
+        var selection = await Router(catalog, options).SelectAsync("Hello", Context, [], ["security"], CancellationToken.None);
+
+        Assert.True(selection.UsedFallback);
+        Assert.Equal(["metadata_get_tables"], selection.SelectedToolNames);
     }
 
     private static RoutingTestCatalog CompanionCatalog(string? tableSchema = null) => new(

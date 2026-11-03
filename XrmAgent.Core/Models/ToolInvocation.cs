@@ -15,6 +15,7 @@ public sealed class ToolInvocation
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
         ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
+        if (invocationId == Guid.Empty) throw new ArgumentException("An invocation ID is required.", nameof(invocationId));
 
         InvocationId = invocationId;
         ToolName = toolName;

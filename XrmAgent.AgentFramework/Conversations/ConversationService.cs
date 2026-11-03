@@ -3,6 +3,7 @@ using XrmAgent.AgentFramework.Agents;
 using XrmAgent.AgentFramework.Options;
 using XrmAgent.Core.Abstractions;
 using XrmAgent.Core.Models;
+using XrmAgent.Core.Exceptions;
 
 namespace XrmAgent.AgentFramework.Conversations;
 
@@ -60,24 +61,28 @@ public sealed class ConversationService
         else
         {
             conversationId = request.ConversationId;
+            // Check owner visibility before reporting a busy lease, then reload under the lease.
+            var visible = await _store.LoadAsync(conversationId, context, cancellationToken)
+                ?? throw new ConversationNotFoundException();
+            ValidateConversationBoundary(visible, context);
         }
 
         var lease = await _store.TryAcquireTurnLeaseAsync(
             conversationId,
             context,
             cancellationToken)
-            ?? throw new InvalidOperationException("The conversation is busy with another active turn.");
+            ?? throw new ConversationConflictException();
         try
         {
             var record = await _store.LoadAsync(conversationId, context, cancellationToken)
-                ?? throw new KeyNotFoundException("The requested conversation was not found.");
+                ?? throw new ConversationNotFoundException();
             ValidateConversationBoundary(record, context);
             var history = await _store.LoadRecentHistoryAsync(
                 record.ConversationId,
                 context,
                 _contextOptions.MaxPromptTokens,
                 cancellationToken)
-                ?? throw new KeyNotFoundException("The requested conversation was not found.");
+                ?? throw new ConversationNotFoundException();
             var currentMessageTokenCount = _tokenCounter.CountTokens(request.Message);
             var contextWindow = _contextWindowBuilder.Build(
                 history,
@@ -176,7 +181,7 @@ public sealed class ConversationService
             !string.Equals(record.OwnerId, context.CallerId, StringComparison.Ordinal) ||
             !string.Equals(record.EnvironmentId, context.EnvironmentId, StringComparison.Ordinal))
         {
-            throw new UnauthorizedAccessException("The conversation does not belong to this caller and environment.");
+            throw new ConversationNotFoundException();
         }
     }
 
@@ -202,9 +207,11 @@ public sealed class ConversationService
         return JsonSerializer.Serialize(new
         {
             execution.ToolName,
+            execution.InvocationId,
             Status = execution.Result.Status.ToString(),
             execution.Result.Data,
             execution.Result.ErrorCode,
+            execution.Result.ApprovalId,
             execution.Result.ContinuationToken,
             execution.Result.IsTruncated
         });

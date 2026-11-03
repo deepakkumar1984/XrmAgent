@@ -51,13 +51,33 @@ public sealed class ToolRouter : IToolRouter
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(previousToolNames);
         ArgumentNullException.ThrowIfNull(pluginHints);
+        if (message.Length > _options.MaxMessageLength)
+        {
+            throw new ArgumentException("The routing message exceeds the configured length limit.", nameof(message));
+        }
+
+        if (pluginHints.Count > _options.MaxPluginHints ||
+            pluginHints.Any(hint => string.IsNullOrWhiteSpace(hint) || hint.Length > _options.MaxPluginHintLength))
+        {
+            throw new ArgumentException("Plugin preferences exceed the configured count or length limits.", nameof(pluginHints));
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
+        var query = _scorer.Prepare(message);
         var plugins = _registry.GetPlugins().ToDictionary(plugin => plugin.Id, StringComparer.Ordinal);
         var eligibleTools = new Dictionary<string, ToolDescriptor>(StringComparer.Ordinal);
         foreach (var tool in _registry.GetTools().OrderBy(tool => tool.Name, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!plugins.TryGetValue(tool.PluginId, out var plugin) || !IsCategoryEnabled(tool, plugin))
+            if (!ToolOperationPolicy.IsAllowed(tool.OperationKind) ||
+                !plugins.TryGetValue(tool.PluginId, out var plugin) || !IsCategoryEnabled(tool, plugin))
+            {
+                continue;
+            }
+
+            // This relevance check is deliberately separate from the read-only policy and from
+            // authorization. It becomes relevant only after controlled writes are implemented.
+            if (tool.OperationKind == ToolOperationKind.Write && !_scorer.HasExplicitWriteIntent(query, tool))
             {
                 continue;
             }
@@ -73,24 +93,31 @@ public sealed class ToolRouter : IToolRouter
         }
 
         var pluginScores = eligibleTools.Values.Select(tool => tool.PluginId).Distinct(StringComparer.Ordinal)
-            .ToDictionary(id => id, id => _scorer.Score(message, plugins[id], Array.Empty<string>(), pluginHints), StringComparer.Ordinal);
+            .ToDictionary(id => id, id => _scorer.Score(query, plugins[id], Array.Empty<string>(), pluginHints), StringComparer.Ordinal);
+        var toolsWithEvidence = new HashSet<string>(StringComparer.Ordinal);
         var candidates = eligibleTools.Values.ToDictionary(tool => tool.Name, tool =>
         {
-            var toolScore = _scorer.ScoreTool(message, tool);
+            var toolScore = _scorer.ScoreTool(query, tool);
+            if (toolScore > 0)
+            {
+                toolsWithEvidence.Add(tool.Name);
+            }
+
             var reason = pluginHints.Contains(tool.PluginId, StringComparer.OrdinalIgnoreCase)
                 ? $"Explicit preference for authorized plugin '{tool.PluginId}'."
                 : $"Matched catalog metadata for plugin '{tool.PluginId}'.";
             return new ToolRoutingCandidate(tool, Math.Max(pluginScores[tool.PluginId], toolScore), reason,
-                (toolScore + _scorer.ScoreActions(message, tool)) / 2);
+                (toolScore + _scorer.ScoreActions(query, tool)) / 2);
         }, StringComparer.Ordinal);
-        IncludeConversationDependencies(message, plugins, candidates, previousToolNames, pluginHints);
+        IncludeConversationDependencies(query, plugins, candidates, toolsWithEvidence, previousToolNames, pluginHints);
         cancellationToken.ThrowIfCancellationRequested();
-        var confident = candidates.Values.Where(candidate => candidate.Score >= _options.MinimumConfidence).ToArray();
+        var confident = candidates.Values.Where(candidate => toolsWithEvidence.Contains(candidate.Tool.Name) &&
+            candidate.Score >= _options.MinimumConfidence).ToArray();
         var selected = _policy.ApplyLimits(confident, _options, eligibleTools);
         cancellationToken.ThrowIfCancellationRequested();
         return selected.Count > 0
             ? CreateSelection(selected, usedFallback: false)
-            : BuildFallbackSelection(candidates.Values.ToArray());
+            : BuildFallbackSelection(candidates.Values.ToArray(), pluginHints);
     }
 
     private bool IsCategoryEnabled(ToolDescriptor tool, PluginDescriptor plugin) =>
@@ -100,31 +127,33 @@ public sealed class ToolRouter : IToolRouter
             : plugin.Categories.Count > 0 && plugin.Categories.All(_enabledCategories.Contains));
 
     private void IncludeConversationDependencies(
-        string message,
+        PluginScorer.RoutingQuery query,
         IReadOnlyDictionary<string, PluginDescriptor> plugins,
         Dictionary<string, ToolRoutingCandidate> candidates,
+        HashSet<string> toolsWithEvidence,
         IReadOnlyList<string> previousToolNames,
         IReadOnlyList<string> pluginHints)
     {
-        if (previousToolNames.Count == 0 || !_scorer.IsFollowUpMessage(message))
+        if (previousToolNames.Count == 0 || !query.IsFollowUp)
         {
             return;
         }
 
         var previous = previousToolNames.ToHashSet(StringComparer.Ordinal);
-        var matchedPlugins = candidates.Values.Where(candidate => candidate.Score >= _options.MinimumConfidence)
+        var matchedPlugins = candidates.Values.Where(candidate => toolsWithEvidence.Contains(candidate.Tool.Name) &&
+            candidate.Score >= _options.MinimumConfidence)
             .Select(candidate => candidate.Tool.PluginId).ToHashSet(StringComparer.Ordinal);
         foreach (var pluginCandidates in candidates.Values.ToArray().GroupBy(candidate => candidate.Tool.PluginId, StringComparer.Ordinal))
         {
             var ownedPrevious = pluginCandidates.Where(candidate => previous.Contains(candidate.Tool.Name))
                 .Select(candidate => candidate.Tool.Name).ToArray();
             if (ownedPrevious.Length == 0 ||
-                (matchedPlugins.Count > 0 && !matchedPlugins.Contains(pluginCandidates.Key) && !_scorer.HasConversationReference(message)))
+                (matchedPlugins.Count > 0 && !matchedPlugins.Contains(pluginCandidates.Key) && !query.HasConversationReference))
             {
                 continue;
             }
 
-            var contextScore = _scorer.Score(message, plugins[pluginCandidates.Key], ownedPrevious, pluginHints);
+            var contextScore = _scorer.Score(query, plugins[pluginCandidates.Key], ownedPrevious, pluginHints);
             foreach (var candidate in pluginCandidates)
             {
                 if (candidate.Tool.OperationKind != ToolOperationKind.Read && candidate.Score < _options.MinimumConfidence)
@@ -132,11 +161,12 @@ public sealed class ToolRouter : IToolRouter
                     continue;
                 }
 
-                if (!previous.Contains(candidate.Tool.Name) && _scorer.ScoreActions(message, candidate.Tool) == 0)
+                if (!previous.Contains(candidate.Tool.Name) && _scorer.ScoreActions(query, candidate.Tool) == 0)
                 {
                     continue;
                 }
 
+                toolsWithEvidence.Add(candidate.Tool.Name);
                 if (contextScore > candidate.Score)
                 {
                     candidates[candidate.Tool.Name] = new ToolRoutingCandidate(candidate.Tool, contextScore,
@@ -146,7 +176,7 @@ public sealed class ToolRouter : IToolRouter
         }
     }
 
-    private ToolSelection BuildFallbackSelection(IReadOnlyList<ToolRoutingCandidate> candidates)
+    private ToolSelection BuildFallbackSelection(IReadOnlyList<ToolRoutingCandidate> candidates, IReadOnlyList<string> pluginHints)
     {
         var allowedNames = _options.FallbackToolNames.ToHashSet(StringComparer.Ordinal);
         var safe = _policy.ExcludeUnsafeFallbacks(candidates)
@@ -155,6 +185,17 @@ public sealed class ToolRouter : IToolRouter
                 "Bounded authorized read-only fallback; routing confidence was insufficient.", candidate.ToolRelevance))
             .ToArray();
         var eligibleFallbackTools = safe.ToDictionary(candidate => candidate.Tool.Name, candidate => candidate.Tool, StringComparer.Ordinal);
+        var preferred = safe.Where(candidate => pluginHints.Contains(candidate.Tool.PluginId, StringComparer.OrdinalIgnoreCase)).ToArray();
+        // Hints may prioritize a safe fallback, but cannot turn an ambiguous request into a confident match.
+        if (preferred.Length > 0)
+        {
+            var preferredSelection = _policy.ApplyLimits(preferred, _options, eligibleFallbackTools, _options.MaxFallbackTools);
+            if (preferredSelection.Count > 0)
+            {
+                return CreateSelection(preferredSelection, usedFallback: true);
+            }
+        }
+
         return CreateSelection(_policy.ApplyLimits(safe, _options, eligibleFallbackTools, _options.MaxFallbackTools), usedFallback: true);
     }
 

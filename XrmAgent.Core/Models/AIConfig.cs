@@ -2,8 +2,9 @@
 {
     public class AIConfig
     {
-        public string ApiKey { get; set; }
-        public string EndPoint { get; set; }
-        public string Model { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string ApiKey { get; set; } = string.Empty;
+        public string EndPoint { get; set; } = string.Empty;
+        public string Model { get; set; } = string.Empty;
     }
 }

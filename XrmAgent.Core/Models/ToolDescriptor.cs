@@ -46,10 +46,17 @@ public sealed class ToolDescriptor
         ArgumentNullException.ThrowIfNull(implementationMethod);
         ArgumentException.ThrowIfNullOrWhiteSpace(requiredPolicy);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutSeconds);
+        if (operationKind is not (ToolOperationKind.Read or ToolOperationKind.Write))
+        {
+            throw new ArgumentOutOfRangeException(nameof(operationKind), "Tool operations must explicitly be classified as read or write.");
+        }
+
         if (category is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(category);
         }
+
+        ToolSchema.ValidateDefinition(argumentSchema);
 
         Name = name;
         PluginId = pluginId;

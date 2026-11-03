@@ -9,7 +9,7 @@ public sealed class AssistantTurnResponse
     public AssistantTurnResponse(
         string answer,
         string conversationId,
-        IReadOnlyList<ToolResult>? executionResults = null,
+        IReadOnlyList<ToolExecutionRecord>? executionResults = null,
         IReadOnlyList<ApprovalRequest>? pendingApprovals = null)
     {
         ArgumentNullException.ThrowIfNull(answer);
@@ -17,7 +17,7 @@ public sealed class AssistantTurnResponse
 
         Answer = answer;
         ConversationId = conversationId;
-        ExecutionResults = Array.AsReadOnly((executionResults ?? Array.Empty<ToolResult>()).ToArray());
+        ExecutionResults = Array.AsReadOnly((executionResults ?? Array.Empty<ToolExecutionRecord>()).ToArray());
         PendingApprovals = Array.AsReadOnly((pendingApprovals ?? Array.Empty<ApprovalRequest>()).ToArray());
     }
 
@@ -28,7 +28,7 @@ public sealed class AssistantTurnResponse
     public string ConversationId { get; }
 
     /// <summary>Gets sanitized summaries of attempted tool operations.</summary>
-    public IReadOnlyList<ToolResult> ExecutionResults { get; }
+    public IReadOnlyList<ToolExecutionRecord> ExecutionResults { get; }
 
     /// <summary>Gets approval records that require a later structured user decision.</summary>
     public IReadOnlyList<ApprovalRequest> PendingApprovals { get; }

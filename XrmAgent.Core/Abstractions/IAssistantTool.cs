@@ -18,4 +18,9 @@ public interface IAssistantTool
     Task<ToolExecutionRecord> InvokeAsync(
         JsonElement arguments,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Accepts raw provider JSON through the same bounded, budgeted pipeline.</summary>
+    Task<ToolExecutionRecord> InvokeRawAsync(
+        ReadOnlyMemory<byte> arguments,
+        CancellationToken cancellationToken = default);
 }

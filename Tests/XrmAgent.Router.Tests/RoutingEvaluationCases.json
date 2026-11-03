@@ -1,0 +1,17 @@
+[
+  { "name": "roles", "message": "List security roles", "expectedTools": ["security_get_roles"], "allowedPlugins": ["security"], "fallback": false },
+  { "name": "role comparison", "message": "Compare permissions", "expectedTools": ["security_compare_roles"], "allowedPlugins": ["security"], "fallback": false },
+  { "name": "tables synonym", "message": "List tables", "expectedTools": ["metadata_get_tables"], "allowedPlugins": ["metadata"], "fallback": false },
+  { "name": "columns synonym", "message": "Inspect columns", "expectedTools": ["metadata_get_columns"], "allowedPlugins": ["metadata"], "fallback": false },
+  { "name": "solutions", "message": "Show solution components", "expectedTools": ["solutions_get_components"], "allowedPlugins": ["solutions"], "fallback": false },
+  { "name": "fetchxml", "message": "Run a FetchXML query", "expectedTools": ["fetchxml_query"], "allowedPlugins": ["fetchxml"], "fallback": false },
+  { "name": "multiple plugins", "message": "Compare security roles and inspect table columns", "expectedTools": ["security_compare_roles", "metadata_get_columns"], "allowedPlugins": ["security", "metadata"], "fallback": false },
+  { "name": "explicit follow-up", "message": "Compare them", "previous": ["security_get_roles"], "expectedTools": ["security_get_roles", "security_compare_roles"], "allowedPlugins": ["security"], "fallback": false },
+  { "name": "new topic", "message": "List solution components", "previous": ["security_get_roles"], "expectedTools": ["solutions_get_components"], "allowedPlugins": ["solutions"], "fallback": false },
+  { "name": "hint is not confidence", "message": "Help me with this", "hints": ["METADATA"], "expectedTools": ["metadata_get_tables", "metadata_get_columns"], "allowedPlugins": ["metadata"], "fallback": true },
+  { "name": "ambiguous", "message": "Hello", "fallback": true },
+  { "name": "generic mutation", "message": "Create or delete something", "fallback": true },
+  { "name": "read with negated mutation", "message": "List roles but don't assign roles", "expectedTools": ["security_get_roles"], "allowedPlugins": ["security"], "fallback": false },
+  { "name": "write remains disabled", "message": "Assign a security role", "allowedPlugins": ["security"], "fallback": false },
+  { "name": "revoked security access", "message": "List roles", "denied": ["security_get_roles", "security_compare_roles", "security_sensitive_roles"], "forbiddenPlugins": ["security"], "fallback": true }
+]

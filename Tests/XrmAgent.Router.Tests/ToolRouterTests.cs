@@ -9,6 +9,55 @@ public sealed class ToolRouterTests
     private static readonly PluginExecutionContext Context = new("tenant", "caller", "environment", "correlation");
 
     [Theory]
+    [InlineData("List roles")]
+    [InlineData("Compare those roles")]
+    [InlineData("Assign a security role")]
+    public async Task SelectAsync_NeverExposesWritesWhileWriteControlsAreIncomplete(string message)
+    {
+        var selection = await Router().SelectAsync(message, Context, ["security_get_roles"], CancellationToken.None);
+
+        Assert.DoesNotContain("security_assign_role", selection.SelectedToolNames);
+    }
+
+    [Theory]
+    [InlineData("Assign a role", true)]
+    [InlineData("Assign those roles", true)]
+    [InlineData("List roles", false)]
+    [InlineData("Assign", false)]
+    [InlineData("Assign security", false)]
+    [InlineData("Delete a role", false)]
+    [InlineData("Do not assign the role", false)]
+    [InlineData("Don't assign roles", false)]
+    [InlineData("Assign roles without changing anything", false)]
+    public void WriteIntentRequiresAnExplicitMatchingActionAndSubject(string message, bool expected)
+    {
+        var tool = new RoutingTestCatalog().GetRequiredTool("security_assign_role");
+        Assert.Equal(expected, new PluginScorer().HasExplicitWriteIntent(message, tool));
+    }
+
+    [Fact]
+    public async Task SelectAsync_RejectsOversizedAndInvalidUntrustedInputsBeforeAuthorization()
+    {
+        var authorization = new RoutingTestAuthorization();
+        var router = Router(authorization: authorization, options: new ToolRoutingOptions
+        {
+            MaxMessageLength = 10,
+            MaxPluginHints = 2,
+            MaxPluginHintLength = 8
+        });
+
+        await Assert.ThrowsAsync<ArgumentException>(() => router.SelectAsync("12345678901", Context, [], [], CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => router.SelectAsync("roles", Context, [], ["one", "two", "three"], CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => router.SelectAsync("roles", Context, [], ["123456789"], CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => router.SelectAsync("roles", Context, [], [" "], CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => router.SelectAsync("roles", Context, [], [null!], CancellationToken.None));
+        Assert.Empty(authorization.Checks);
+
+        var bounded = await router.SelectAsync("1234567890", Context, [], ["12345678", "two"], CancellationToken.None);
+        Assert.True(bounded.UsedFallback);
+    }
+
+    [Theory]
     [InlineData("List tables", "metadata")]
     [InlineData("Show entities and attributes", "metadata")]
     [InlineData("Inspect columns", "metadata")]
@@ -90,7 +139,8 @@ public sealed class ToolRouterTests
 
         Assert.DoesNotContain(second.SelectedToolNames, name => catalog.GetRequiredTool(name).PluginId == "security");
         Assert.DoesNotContain(second.Reasons.Values, reason => reason.Contains("security", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(catalog.GetTools().Count, authorization.Checks.Count(check => ReferenceEquals(check.Context, secondContext)));
+        Assert.Equal(catalog.GetTools().Count(tool => tool.OperationKind == ToolOperationKind.Read),
+            authorization.Checks.Count(check => ReferenceEquals(check.Context, secondContext)));
     }
 
     [Fact]
@@ -108,7 +158,7 @@ public sealed class ToolRouterTests
         var selection = await Router(catalog, authorization, new ToolRoutingOptions { EnabledCategories = ["metadata"] })
             .SelectAsync("Help with this environment", Context, ["read_roles"], ["MIXED"], CancellationToken.None);
 
-        Assert.False(selection.UsedFallback);
+        Assert.True(selection.UsedFallback);
         Assert.Equal(["read_columns"], selection.SelectedToolNames);
         Assert.Equal(["read_columns"], authorization.Checks.Select(check => check.ToolName));
     }
@@ -119,7 +169,7 @@ public sealed class ToolRouterTests
         var catalog = new RoutingTestCatalog();
         var selection = await Router(catalog).SelectAsync("Help me with this", Context, [], ["METADATA"], CancellationToken.None);
 
-        Assert.False(selection.UsedFallback);
+        Assert.True(selection.UsedFallback);
         Assert.All(selection.SelectedToolNames, name => Assert.Equal("metadata", catalog.GetRequiredTool(name).PluginId));
     }
 
@@ -226,6 +276,7 @@ public sealed class ToolRouterTests
         var largeSchema = JsonSerializer.Serialize(new
         {
             type = "object",
+            additionalProperties = false,
             properties = new { value = new { type = "string", description = new string('x', 4_096) } }
         });
         var small = RoutingTestCatalog.Tool("metadata_get_tables", "metadata", "List entities");
