@@ -15,7 +15,8 @@ public enum AssistantStreamEventKind
     ApprovalRequired,
 
     /// <summary>The assistant turn completed.</summary>
-    Completed
+    Completed,
+    Content
 }
 
 /// <summary>Represents one application-defined server-sent event.</summary>
@@ -27,13 +28,17 @@ public sealed class AssistantStreamEvent
         string? message = null,
         ToolExecutionRecord? toolExecution = null,
         ApprovalRequest? approval = null,
-        AssistantTurnResponse? response = null)
+        AssistantTurnResponse? response = null,
+        string? contentMessageId = null,
+        ConversationContentPart? contentPart = null)
     {
         Kind = kind;
         Message = message;
         ToolExecution = toolExecution;
         Approval = approval;
         Response = response;
+        ContentMessageId = contentMessageId;
+        ContentPart = contentPart;
     }
 
     /// <summary>Gets the application-defined event category.</summary>
@@ -50,4 +55,6 @@ public sealed class AssistantStreamEvent
 
     /// <summary>Gets the canonical response after a completed turn is persisted.</summary>
     public AssistantTurnResponse? Response { get; }
+    public string? ContentMessageId { get; }
+    public ConversationContentPart? ContentPart { get; }
 }

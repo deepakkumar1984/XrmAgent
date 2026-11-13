@@ -13,7 +13,10 @@ public enum AssistantRuntimeEventKind
     ApprovalRequired,
 
     /// <summary>The completed result whose session state may be persisted.</summary>
-    Completed
+    Completed,
+
+    /// <summary>A safe typed content fragment; thinking summaries must be explicitly displayable.</summary>
+    Content
 }
 
 /// <summary>Represents one safe event emitted by an assistant runtime.</summary>
@@ -24,13 +27,17 @@ public sealed class AssistantRuntimeEvent
         string? message,
         ToolExecutionRecord? toolExecution,
         ApprovalRequest? approval,
-        AssistantRuntimeResult? completedResult)
+        AssistantRuntimeResult? completedResult,
+        string? contentMessageId = null,
+        ConversationContentPart? contentPart = null)
     {
         Kind = kind;
         Message = message;
         ToolExecution = toolExecution;
         Approval = approval;
         CompletedResult = completedResult;
+        ContentMessageId = contentMessageId;
+        ContentPart = contentPart;
     }
 
     /// <summary>Gets the application-defined event category.</summary>
@@ -47,6 +54,8 @@ public sealed class AssistantRuntimeEvent
 
     /// <summary>Gets the completed result when <see cref="Kind"/> is <c>Completed</c>.</summary>
     public AssistantRuntimeResult? CompletedResult { get; }
+    public string? ContentMessageId { get; }
+    public ConversationContentPart? ContentPart { get; }
 
     /// <summary>Creates a user-visible message event.</summary>
     public static AssistantRuntimeEvent MessageFragment(string message) =>
@@ -63,4 +72,12 @@ public sealed class AssistantRuntimeEvent
     /// <summary>Creates the required final event for a successfully completed streamed turn.</summary>
     public static AssistantRuntimeEvent Completed(AssistantRuntimeResult result) =>
         new(AssistantRuntimeEventKind.Completed, null, null, null, result);
+
+    public static AssistantRuntimeEvent Content(string messageId, ConversationContentPart part)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        ArgumentNullException.ThrowIfNull(part);
+        ConversationContentPart.ValidateIdentity(messageId, nameof(messageId));
+        return new(AssistantRuntimeEventKind.Content, null, null, null, null, messageId, part);
+    }
 }

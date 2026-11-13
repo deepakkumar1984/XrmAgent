@@ -23,6 +23,11 @@ public sealed class ConversationContextOptions
     /// <summary>Gets or sets the maximum number of transcript entries returned by one API page.</summary>
     public int MaxHistoryPageSize { get; init; } = 100;
 
+    /// <summary>Gets or sets the maximum prompt tokens reserved for lossy untrusted history excerpts.</summary>
+    public int MaxSummaryTokens { get; init; } = 1024;
+    /// <summary>Maximum stored messages sampled to build one explicitly lossy summary.</summary>
+    public int MaxSummarySourceMessages { get; init; } = 64;
+
     /// <summary>Validates options against the context limit advertised by the selected model.</summary>
     public void Validate(int providerContextWindowTokens)
     {
@@ -30,9 +35,11 @@ public sealed class ConversationContextOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ReservedOutputTokens);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPersistedConversationTokens);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxHistoryPageSize);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSummaryTokens);
+        if (MaxSummarySourceMessages is <= 0 or > 64) throw new ArgumentOutOfRangeException(nameof(MaxSummarySourceMessages));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(providerContextWindowTokens);
 
-        if (MaxPromptTokens + ReservedOutputTokens > providerContextWindowTokens)
+        if ((long)MaxPromptTokens + ReservedOutputTokens > providerContextWindowTokens)
         {
             throw new InvalidOperationException(
                 "The configured prompt and output token budgets exceed the selected model's context window.");

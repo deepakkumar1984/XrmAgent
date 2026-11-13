@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using XrmAgent.Core.Models;
 
 namespace XrmAgent.Api.Contracts;
 
@@ -15,5 +16,9 @@ public sealed class ChatStreamResponse
     public ChatResponse? Response { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Code { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MessageId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConversationContentPart? ContentPart { get; init; }
     public string CorrelationId { get; init; } = string.Empty;
 }

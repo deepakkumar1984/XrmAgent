@@ -32,6 +32,18 @@ public static class ToolSchema
         ValidateValue(schema, arguments, "$", 0);
     }
 
+    /// <summary>Converts an exactly integral JSON number, including decimal/exponent spellings, to Int64.</summary>
+    public static long ReadInt64(JsonElement value)
+    {
+        var number = ParseNumber(value);
+        if (!IsInteger(number)) throw new ToolValidationException("Expected an integer.");
+        if (number.Significand.IsZero) return 0;
+        if (number.Exponent > 19) throw new ToolValidationException("Integer is outside the supported range.");
+        var integer = number.Significand * BigInteger.Pow(10, number.Exponent);
+        if (integer < long.MinValue || integer > long.MaxValue) throw new ToolValidationException("Integer is outside the supported range.");
+        return (long)integer;
+    }
+
     /// <summary>Rejects duplicate names, including nested names and names using different JSON escapes.</summary>
     public static void RejectDuplicateNames(JsonElement value) => RejectDuplicateNames(value, 0);
 

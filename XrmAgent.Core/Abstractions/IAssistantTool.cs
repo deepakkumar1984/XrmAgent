@@ -19,8 +19,14 @@ public interface IAssistantTool
         JsonElement arguments,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Executes with the provider's stable call ID, which is journaled before returning.</summary>
+    Task<ToolExecutionRecord> InvokeAsync(JsonElement arguments, string providerCallId, CancellationToken cancellationToken = default);
+
     /// <summary>Accepts raw provider JSON through the same bounded, budgeted pipeline.</summary>
     Task<ToolExecutionRecord> InvokeRawAsync(
         ReadOnlyMemory<byte> arguments,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Passes raw provider arguments with their stable call ID through the same boundary.</summary>
+    Task<ToolExecutionRecord> InvokeRawAsync(ReadOnlyMemory<byte> arguments, string providerCallId, CancellationToken cancellationToken = default);
 }

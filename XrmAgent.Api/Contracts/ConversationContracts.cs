@@ -1,3 +1,5 @@
+using XrmAgent.Core.Models;
+
 namespace XrmAgent.Api.Contracts;
 
 /// <summary>Requests creation of an owner-bound conversation for an authorized environment.</summary>
@@ -62,6 +64,11 @@ public sealed class ConversationMessageResponse
 
     /// <summary>Gets or sets the originating tool name for a tool message.</summary>
     public string? ToolName { get; init; }
+    public string? TurnId { get; init; }
+    public string MessageId { get; init; } = string.Empty;
+    public IReadOnlyList<ConversationContentPart> Parts { get; init; } = Array.Empty<ConversationContentPart>();
+    public ConversationTurnStatus? TurnStatus { get; init; }
+    public IReadOnlyList<Guid> ApprovalIds { get; init; } = Array.Empty<Guid>();
 }
 
 /// <summary>Returns a bounded page of history for an owner-visible session.</summary>

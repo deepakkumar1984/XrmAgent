@@ -25,6 +25,8 @@ public sealed class AgentOptions
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxToolCallsPerTurn);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxTurnDurationSeconds);
+        if (MaxTurnDurationSeconds > 4_294_967)
+            throw new ArgumentOutOfRangeException(nameof(MaxTurnDurationSeconds), "Turn duration exceeds the supported cancellation timer range.");
         if (MaxToolResultBytes < MinimumToolResultBytes)
             throw new ArgumentOutOfRangeException(nameof(MaxToolResultBytes), $"The result limit must be at least {MinimumToolResultBytes} bytes.");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxToolArgumentBytes);

@@ -52,6 +52,7 @@ public sealed class ExceptionHandlingMiddleware
         UnauthorizedAccessException => (StatusCodes.Status403Forbidden, "forbidden", "You are not authorized to perform this operation."),
         ConversationNotFoundException => (StatusCodes.Status404NotFound, "not_found", "The conversation was not found."),
         ConversationConflictException => (StatusCodes.Status409Conflict, "conversation_conflict", "The conversation is busy or has changed."),
+        AssistantTurnTimeoutException => (StatusCodes.Status504GatewayTimeout, "turn_timeout", "The assistant turn exceeded its time limit."),
         BadHttpRequestException badRequest when badRequest.StatusCode == StatusCodes.Status413PayloadTooLarge =>
             (StatusCodes.Status413PayloadTooLarge, "request_too_large", "The request body exceeds the configured limit."),
         BadHttpRequestException badRequest when badRequest.StatusCode == StatusCodes.Status400BadRequest =>

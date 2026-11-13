@@ -1,0 +1,37 @@
+purpose:
+  stands_in_for: Azure OpenAI v1 Responses API, using a locally authored stand-in.
+  unblocks: Exercise the C# transport over HTTP without a real key, provider call, or model runtime.
+assumptions:
+  - id: azure-responses-v1-contract
+    status: supported
+    claim: Microsoft documents Responses v1 POST requests with deployment in model, an api-key header, and optional streaming.
+    reason: Microsoft documentation supports the request shape, but not this particular resource's behavior.
+    verification: On 2026-11-13 read Microsoft's Responses and v1 lifecycle documentation. The local probe sent normal and streaming requests to the stand-in, not Azure.
+    source: https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses
+    updated_at: "2026-11-13"
+  - id: exact-count-on-azure
+    status: unknown
+    claim: The Azure deployment can supply an exact count for the complete Responses input including tools and framing.
+    reason: OpenAI's count endpoint is documented, but the equivalent Azure support has not been established. A fake byte counter cannot prove it.
+    verification: On 2026-11-13 inspected OpenAI token-counting guidance and the Microsoft Azure Responses REST reference. The reference does not list a preflight input-count operation; this does not establish whether another supported Azure method exists. No live Azure request was made.
+    source: https://developers.openai.com/api/docs/guides/token-counting; https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/responses
+    updated_at: "2026-11-13"
+  - id: azure-continuations
+    status: unknown
+    claim: Real Azure tool-call continuations can be safely reconstructed using the information in the current durable transcript.
+    reason: The transcript contains safe summaries rather than provider arguments and reasoning items, and the adapter rejects such continuations.
+    verification: On 2026-11-13 inspected the transcript and adapter; no live tool call was made.
+    source: XrmAgent.Infrastructure/AI/AzureResponsesModelAdapter.cs; XrmAgent.Core/Models/ConversationContentPart.cs
+    updated_at: "2026-11-13"
+  - id: local-transport-cases
+    status: supported
+    claim: The transport and budget gate handled the recorded scenarios against the local stand-in.
+    reason: The probe and simulation request log show the tested C# caller and route were exercised; the result is not evidence of real Azure behavior.
+    verification: On 2026-11-13, with dirty tree b9c0383 and Postman 1.77.0, the probe passed normal and streaming responses with input counting enabled and disabled, 429, 302 rejection, cancellation, over-budget rejection and normal/stream response byte limits. The stand-in log recorded nine Responses POSTs with seven 200s, one 429 and one 302; the delayed request still completed at the stand-in after caller cancellation.
+    source: Tests/XrmAgent.AzureResponsesProbe/Program.cs; postman/mocks/azure-responses/default.js
+    updated_at: "2026-11-13"
+fingerprints:
+  - id: local-2026-11-13
+    date: "2026-11-13"
+    commit: "b9c0383 (uncommitted changes)"
+    cli: "1.77.0"

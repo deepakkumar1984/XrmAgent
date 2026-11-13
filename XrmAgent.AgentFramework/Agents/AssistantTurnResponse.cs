@@ -10,7 +10,8 @@ public sealed class AssistantTurnResponse
         string answer,
         string conversationId,
         IReadOnlyList<ToolExecutionRecord>? executionResults = null,
-        IReadOnlyList<ApprovalRequest>? pendingApprovals = null)
+        IReadOnlyList<ApprovalRequest>? pendingApprovals = null,
+        IReadOnlyList<AssistantOutputMessage>? messages = null)
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
@@ -19,6 +20,7 @@ public sealed class AssistantTurnResponse
         ConversationId = conversationId;
         ExecutionResults = Array.AsReadOnly((executionResults ?? Array.Empty<ToolExecutionRecord>()).ToArray());
         PendingApprovals = Array.AsReadOnly((pendingApprovals ?? Array.Empty<ApprovalRequest>()).ToArray());
+        Messages = Array.AsReadOnly((messages ?? Array.Empty<AssistantOutputMessage>()).ToArray());
     }
 
     /// <summary>Gets the model's final user-visible answer.</summary>
@@ -32,4 +34,6 @@ public sealed class AssistantTurnResponse
 
     /// <summary>Gets approval records that require a later structured user decision.</summary>
     public IReadOnlyList<ApprovalRequest> PendingApprovals { get; }
+    public IReadOnlyList<AssistantOutputMessage> Messages { get; }
+    public ConversationTurnStatus CompletionStatus => ConversationTurnStatus.Completed;
 }

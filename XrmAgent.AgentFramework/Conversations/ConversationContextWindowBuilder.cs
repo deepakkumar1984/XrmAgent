@@ -30,13 +30,15 @@ public sealed class ConversationContextWindowBuilder
         IReadOnlyList<ConversationMessage> history,
         string? rollingSummary,
         int rollingSummaryTokenCount,
-        int currentMessageTokenCount)
+        int currentMessageTokenCount,
+        int reservedTokenCount = 0)
     {
         ArgumentNullException.ThrowIfNull(history);
         ArgumentOutOfRangeException.ThrowIfNegative(rollingSummaryTokenCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(currentMessageTokenCount);
+        ArgumentOutOfRangeException.ThrowIfNegative(reservedTokenCount);
 
-        if (currentMessageTokenCount > _options.MaxPromptTokens)
+        if ((long)currentMessageTokenCount + reservedTokenCount > _options.MaxPromptTokens)
         {
             throw new InvalidOperationException(
                 "The current message exceeds the configured prompt budget and cannot be sent safely.");
@@ -44,7 +46,7 @@ public sealed class ConversationContextWindowBuilder
 
         ValidateSequence(history);
 
-        var promptTokenCount = currentMessageTokenCount;
+        var promptTokenCount = currentMessageTokenCount + reservedTokenCount;
         var includeSummary = !string.IsNullOrWhiteSpace(rollingSummary) &&
             rollingSummaryTokenCount <= _options.MaxPromptTokens - promptTokenCount;
         if (includeSummary)
@@ -52,27 +54,68 @@ public sealed class ConversationContextWindowBuilder
             promptTokenCount += rollingSummaryTokenCount;
         }
 
+        var groups = GroupTurns(history);
         var selectedMessages = new List<ConversationMessage>();
-        for (var index = history.Count - 1; index >= 0; index--)
+        for (var index = groups.Count - 1; index >= 0; index--)
         {
-            var message = history[index];
-            if (message.TokenCount > _options.MaxPromptTokens - promptTokenCount)
+            var group = groups[index];
+            if (!IsComplete(group)) break;
+            var groupSize = group.Sum(message => (long)message.TokenCount);
+            if (groupSize > _options.MaxPromptTokens - promptTokenCount)
             {
-                // Preserve a contiguous suffix: including an older entry after this one could
-                // orphan assistant or tool output from the user request that caused it.
                 break;
             }
-
-            selectedMessages.Add(message);
-            promptTokenCount += message.TokenCount;
+            selectedMessages.InsertRange(0, group);
+            promptTokenCount += (int)groupSize;
         }
-
-        selectedMessages.Reverse();
         return new ConversationContextWindow(
             includeSummary ? rollingSummary : null,
             selectedMessages,
             promptTokenCount,
             history.Count - selectedMessages.Count);
+    }
+
+    private static List<List<ConversationMessage>> GroupTurns(IReadOnlyList<ConversationMessage> history)
+    {
+        var groups = new List<List<ConversationMessage>>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        List<ConversationMessage>? current = null;
+        foreach (var message in history)
+        {
+            if (message.Role == ConversationMessageRole.User)
+            {
+                if (message.TurnId is not null && !seen.Add(message.TurnId))
+                    throw new InvalidOperationException("Turn IDs must form contiguous groups.");
+                current = [message];
+                groups.Add(current);
+            }
+            else if (current is not null)
+            {
+                if (current[0].TurnId != message.TurnId)
+                    throw new InvalidOperationException("Messages must belong to their user turn.");
+                current.Add(message);
+            }
+            // A store may return a suffix starting inside a turn. Never include the orphan.
+        }
+        return groups;
+    }
+
+    private static bool IsComplete(List<ConversationMessage> group)
+    {
+        // Approval resolution is not yet represented in transcript state, so keep such turns out
+        // of the model history until a later phase can reconcile them explicitly.
+        if (group.Any(m => m.TurnStatus != ConversationTurnStatus.Completed) || group[0].ApprovalIds.Count > 0) return false;
+        var calls = new Dictionary<string, string>(StringComparer.Ordinal);
+        var completed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var message in group)
+        foreach (var part in message.Parts)
+        {
+            if (message.Role == ConversationMessageRole.Tool && part.Kind != ConversationContentKind.ToolResult) return false;
+            if (part.Kind == ConversationContentKind.ToolCall && !calls.TryAdd(part.CallId!, part.ToolName!)) return false;
+            if (part.Kind == ConversationContentKind.ToolResult &&
+                (!calls.TryGetValue(part.CallId!, out var name) || name != part.ToolName || !completed.Add(part.CallId!))) return false;
+        }
+        return calls.Count == completed.Count;
     }
 
     private static void ValidateSequence(IReadOnlyList<ConversationMessage> history)

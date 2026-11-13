@@ -1,0 +1,10 @@
+version: 1
+name: azure-responses
+slug: azure-responses
+protocol: http
+port: 4500
+interceptRequests: true
+scenarios:
+  - name: default
+    path: ./default.js
+    default: true

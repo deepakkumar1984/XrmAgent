@@ -7,6 +7,7 @@ using XrmAgent.Api.Contracts;
 using XrmAgent.Api.Middleware;
 using XrmAgent.Api.Security;
 using XrmAgent.Router.Options;
+using XrmAgent.Core.Exceptions;
 
 namespace XrmAgent.Api.Endpoints;
 
@@ -85,6 +86,7 @@ public static class ChatEndpoints
                 if ((update.Kind == AssistantStreamEventKind.Message && update.Message is null) ||
                     (update.Kind == AssistantStreamEventKind.ToolResult && update.ToolExecution is null) ||
                     (update.Kind == AssistantStreamEventKind.ApprovalRequired && update.Approval is null) ||
+                    (update.Kind == AssistantStreamEventKind.Content && (update.ContentMessageId is null || update.ContentPart is null)) ||
                     (update.Kind == AssistantStreamEventKind.Completed && update.Response is null))
                     throw new InvalidOperationException("The assistant emitted an incomplete stream event.");
 
@@ -93,6 +95,7 @@ public static class ChatEndpoints
                     AssistantStreamEventKind.Message => "message",
                     AssistantStreamEventKind.ToolResult => "toolResult",
                     AssistantStreamEventKind.ApprovalRequired => "approvalRequired",
+                    AssistantStreamEventKind.Content => "content",
                     AssistantStreamEventKind.Completed => "completed",
                     _ => throw new InvalidOperationException("Unsupported stream event.")
                 };
@@ -101,6 +104,8 @@ public static class ChatEndpoints
                     Text = update.Message,
                     ToolExecution = update.ToolExecution is null ? null : PublicProjections.Execution(update.ToolExecution, sanitizer),
                     Approval = update.Approval is null ? null : PublicProjections.Approval(update.Approval),
+                    MessageId = update.ContentMessageId,
+                    ContentPart = update.ContentPart,
                     Response = update.Response is null ? null : PublicProjections.Chat(update.Response, correlationId, sanitizer),
                     CorrelationId = correlationId
                 };
@@ -109,7 +114,7 @@ public static class ChatEndpoints
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // A disconnected caller cannot receive another event; recovery evidence is phase 4 work.
+            // A disconnected caller cannot receive another event.
         }
         catch (Exception exception) when (httpContext.Response.HasStarted)
         {
@@ -119,7 +124,7 @@ public static class ChatEndpoints
             {
                 try
                 {
-                    await WriteEventAsync(httpContext, "error", new ChatStreamResponse { Code = "stream_failed", CorrelationId = correlationId },
+                    await WriteEventAsync(httpContext, "error", new ChatStreamResponse { Code = exception is AssistantTurnTimeoutException ? "turn_timeout" : "stream_failed", CorrelationId = correlationId },
                         jsonOptions.Value.SerializerOptions, cancellationToken);
                 }
                 catch (Exception writeException) when (writeException is IOException or OperationCanceledException)

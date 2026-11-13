@@ -164,6 +164,10 @@ public sealed class ToolExecutionPipeline : IToolExecutionPipeline
                     : ToolResultStatus.TimedOut,
                 errorCode: "tool_timeout");
         }
+        catch (ToolValidationException)
+        {
+            result = new ToolResult(ToolResultStatus.ValidationFailed, errorCode: "invalid_tool_arguments");
+        }
         catch (ToolExecutionException executionException)
         {
             result = new ToolResult(ToolResultStatus.Failed, errorCode: executionException.ErrorCode);
@@ -181,16 +185,18 @@ public sealed class ToolExecutionPipeline : IToolExecutionPipeline
                     : "tool_execution_failed");
         }
 
+        // Auditing and idempotency cleanup have their own bounded window after cancellation.
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         if (idempotencyReserved)
         {
             await _idempotencyStore.CompleteAsync(
                 canonicalInvocation,
                 result,
                 context,
-                CancellationToken.None);
+                cleanup.Token);
         }
 
-        return await RecordOutcomeAsync(canonicalInvocation, result, context, CancellationToken.None);
+        return await RecordOutcomeAsync(canonicalInvocation, result, context, cleanup.Token);
     }
 
     /// <summary>Rejects malformed or oversized raw JSON while still reserving one attempted-call budget.</summary>

@@ -1,6 +1,6 @@
 # Tool argument and result boundary
 
-The registry has not been implemented yet. `ToolDescriptor` nevertheless validates every supplied argument schema at construction, so a future startup catalog cannot construct a descriptor with an unsupported schema. `ToolArgumentValidator` applies the same dialect to each call. The eventual discovery adapter must generate schemas in this dialect or fail startup; it must not silently discard unsupported constraints.
+The static registry generates schemas for explicitly approved tool methods and validates them through `ToolDescriptor`. `ToolArgumentValidator` applies the same dialect to each call. Discovery currently accepts only required scalar `string`, `bool`, `int`, `long`, `decimal`, and `double` parameters (including nullable forms), plus an injected `CancellationToken`. Other signatures fail startup. The registry and binding rules are described in [the phase 4–5 guide](conversation-and-registry.md).
 
 The supported dialect is deliberately small:
 
@@ -24,7 +24,7 @@ Example:
 }
 ```
 
-`IAssistantTool.InvokeRawAsync` and `IToolExecutionPipeline.ExecuteRawAsync` bound raw UTF-8 input before parsing, reject malformed JSON, and consume call budget even for rejected attempts. Already parsed arguments follow the same schema, duplicate-name and budget checks. The future provider adapter must use this boundary for raw provider arguments; no concrete provider runtime exists yet.
+`IAssistantTool.InvokeRawAsync` and `IToolExecutionPipeline.ExecuteRawAsync` bound raw UTF-8 input before parsing, reject malformed JSON, and consume call budget even for rejected attempts. Already parsed arguments follow the same schema, duplicate-name and budget checks. The future provider adapter must use the overload with its stable provider call ID for raw arguments so correlation survives interruption; no concrete provider runtime exists yet.
 
 Canonicalization sorts object names ordinally and preserves array order. It preserves numeric lexemes and Unicode code points: `1`, `1.0` and `1e0`, or differently normalized Unicode text, may hash differently even when they look equivalent. Do not use this representation as proof of semantic equivalence for write idempotency; phase 9 must define the exact business-level operation identity. Both raw and canonicalized argument bytes must fit the configured limit.
 

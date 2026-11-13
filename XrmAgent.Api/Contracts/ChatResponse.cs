@@ -17,6 +17,9 @@ public sealed class ChatResponse
     /// <summary>Gets or sets approvals that require an explicit later decision.</summary>
     public IReadOnlyList<ApprovalResponse> PendingApprovals { get; init; } = Array.Empty<ApprovalResponse>();
 
+    public IReadOnlyList<AssistantOutputMessage> Messages { get; init; } = Array.Empty<AssistantOutputMessage>();
+    public ConversationTurnStatus CompletionStatus { get; init; } = ConversationTurnStatus.Completed;
+
     /// <summary>Gets or sets the correlation ID for safe support diagnostics.</summary>
     public string CorrelationId { get; init; } = string.Empty;
 }
@@ -26,5 +29,6 @@ public sealed class ToolExecutionResponse
 {
     public string ToolName { get; init; } = string.Empty;
     public Guid InvocationId { get; init; }
+    public string CallId { get; init; } = string.Empty;
     public ToolResult Result { get; init; } = new(ToolResultStatus.Failed);
 }

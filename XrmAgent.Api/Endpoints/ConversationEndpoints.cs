@@ -50,7 +50,9 @@ public static class ConversationEndpoints
             "{}",
             schemaVersion: 1,
             concurrencyVersion: 0,
-            title: request.Title);
+            title: request.Title,
+            nextMessageSequence: 0,
+            transcriptSchemaVersion: 2);
         var savedRecord = await store.SaveAsync(record, expectedVersion: -1, cancellationToken);
         ConversationService.ValidateConversationBoundary(savedRecord, context);
 
@@ -214,6 +216,11 @@ public static class ConversationEndpoints
             Role = message.Role.ToString(),
             Content = message.Content,
             CreatedAt = message.CreatedAt,
-            ToolName = message.ToolName
+            ToolName = message.ToolName,
+            TurnId = message.TurnId,
+            MessageId = message.MessageId,
+            Parts = message.Parts,
+            TurnStatus = message.TurnStatus,
+            ApprovalIds = message.ApprovalIds
         };
 }

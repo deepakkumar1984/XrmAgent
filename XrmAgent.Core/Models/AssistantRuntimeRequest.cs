@@ -16,7 +16,9 @@ public sealed class AssistantRuntimeRequest
         IReadOnlyList<ConversationMessage> history,
         string userMessage,
         PluginExecutionContext context,
-        TimeSpan maximumTurnDuration)
+        TimeSpan maximumTurnDuration,
+        int maxPromptTokens = 128000,
+        int reservedOutputTokens = 16000)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
         ArgumentNullException.ThrowIfNull(tools);
@@ -25,6 +27,8 @@ public sealed class AssistantRuntimeRequest
         ArgumentException.ThrowIfNullOrWhiteSpace(userMessage);
         ArgumentNullException.ThrowIfNull(context);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumTurnDuration.Ticks);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxPromptTokens);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(reservedOutputTokens);
 
         Instructions = instructions;
         Tools = Array.AsReadOnly(tools.ToArray());
@@ -35,6 +39,8 @@ public sealed class AssistantRuntimeRequest
         UserMessage = userMessage;
         Context = context;
         MaximumTurnDuration = maximumTurnDuration;
+        MaxPromptTokens = maxPromptTokens;
+        ReservedOutputTokens = reservedOutputTokens;
     }
 
     /// <summary>Gets the minimal trusted instructions for this run.</summary>
@@ -63,4 +69,11 @@ public sealed class AssistantRuntimeRequest
 
     /// <summary>Gets the maximum runtime duration enforced by the host.</summary>
     public TimeSpan MaximumTurnDuration { get; }
+
+    /// <summary>The configured prompt token budget, applied when full-request input counting is enabled.</summary>
+    public int MaxPromptTokens { get; }
+    /// <summary>The adapter must enforce this output cap using the selected provider.</summary>
+    public int ReservedOutputTokens { get; }
+    /// <summary>The transcript is authoritative; session state must not add a second implicit history.</summary>
+    public bool TranscriptIsAuthoritative => true;
 }

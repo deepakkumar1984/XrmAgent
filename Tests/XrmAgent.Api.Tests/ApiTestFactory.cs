@@ -25,16 +25,22 @@ internal sealed class ApiTestFactory : WebApplicationFactory<Program>
     internal const string Issuer = "https://identity.example.invalid/";
     internal const string Audience = "xrm-agent-api";
     private readonly RSA _rsa = RSA.Create(2048);
+    private readonly string? _sqlitePath;
+    private readonly bool _production;
     internal TestConversationStore Store { get; } = new();
+    internal ApiTestFactory(string? sqlitePath = null, bool production = false) { _sqlitePath = sqlitePath; _production = production; }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        if (_production) builder.UseEnvironment("Production");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:Jwt:Authority"] = Issuer,
             ["Authentication:Jwt:Issuer"] = Issuer,
             ["Authentication:Jwt:Audience"] = Audience,
-            ["Agent:MaxHistoryPageSize"] = "3"
+            ["Agent:MaxHistoryPageSize"] = "3",
+            ["ConversationStore:Provider"] = _sqlitePath is null ? null : "Sqlite",
+            ["ConversationStore:SqlitePath"] = _sqlitePath
         }));
         builder.ConfigureServices(services =>
         {
@@ -46,8 +52,11 @@ internal sealed class ApiTestFactory : WebApplicationFactory<Program>
                 options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(configuration);
                 options.TokenValidationParameters.ClockSkew = TimeSpan.Zero;
             });
-            services.RemoveAll<IConversationStore>();
-            services.AddSingleton<IConversationStore>(Store);
+            if (_sqlitePath is null)
+            {
+                services.RemoveAll<IConversationStore>();
+                services.AddSingleton<IConversationStore>(Store);
+            }
             services.RemoveAll<ConversationContextOptions>();
             services.AddSingleton(new ConversationContextOptions { MaxHistoryPageSize = 3 });
             services.RemoveAll<IAssistantService>();
@@ -100,6 +109,7 @@ internal sealed class FakeAssistant : IAssistantService
     {
         if (request.Message == "missing") throw new ConversationNotFoundException();
         if (request.Message == "busy") throw new ConversationConflictException();
+        if (request.Message == "timeout") throw new AssistantTurnTimeoutException();
         if (request.Message == "unexpected") throw new InvalidOperationException("SENSITIVE_EXCEPTION_TEXT");
         return Task.FromResult(Response());
     }
@@ -109,13 +119,18 @@ internal sealed class FakeAssistant : IAssistantService
     {
         if (request.Message == "fail-before") throw new InvalidOperationException("SENSITIVE_EXCEPTION_TEXT");
         yield return new AssistantStreamEvent(AssistantStreamEventKind.ApprovalRequired, approval: Approval());
+        yield return new AssistantStreamEvent(AssistantStreamEventKind.Content, contentMessageId: "message-1",
+            contentPart: new ConversationContentPart(ConversationContentKind.ThinkingSummary, "Displayable summary", partId: "part-1"));
         await Task.Yield();
         if (request.Message == "fail-after") throw new InvalidOperationException("SENSITIVE_EXCEPTION_TEXT");
+        if (request.Message == "timeout-after") throw new AssistantTurnTimeoutException();
         yield return new AssistantStreamEvent(AssistantStreamEventKind.ToolResult, toolExecution: Execution());
         yield return new AssistantStreamEvent(AssistantStreamEventKind.Completed, response: Response());
     }
 
-    private static AssistantTurnResponse Response() => new("complete", "session-1", [Execution()], [Approval()]);
+    private static AssistantTurnResponse Response() => new("complete", "session-1", [Execution()], [Approval()],
+        [new AssistantOutputMessage(ConversationMessageRole.Assistant,
+            [new ConversationContentPart(ConversationContentKind.Refusal, "Displayable refusal", partId: "part-2")], "message-2")]);
 
     private static ToolExecutionRecord Execution()
     {
@@ -146,14 +161,19 @@ internal sealed class TestConversationStore : IConversationStore
         LastPageSize = pageSize;
         return Task.FromResult(Owned(id, context, out _) ? new ConversationHistoryPage([]) : null);
     }
-    public Task<IReadOnlyList<ConversationMessage>?> LoadRecentHistoryAsync(string id, PluginExecutionContext context, int maxTokens, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<IReadOnlyList<ConversationMessage>?> LoadRecentHistoryAsync(string id, PluginExecutionContext context, int maxTokens, ITextTokenCounter tokenCounter, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<IReadOnlyList<ConversationMessage>?> LoadSummarySourceAsync(string id, PluginExecutionContext context, long? afterSequence, long beforeSequence, int maxMessages, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<IConversationTurnLease?> TryAcquireTurnLeaseAsync(string id, PluginExecutionContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<ConversationRecord> RecoverAbandonedTurnAsync(string id, PluginExecutionContext context, IConversationTurnLease lease, ITextTokenCounter tokenCounter, int maximumPersistedTokenCount, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task BeginTurnAsync(string id, string turnId, string userMessage, long expectedVersion, PluginExecutionContext context, IConversationTurnLease lease, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task RecordToolEvidenceAsync(string id, string turnId, ToolExecutionEvidence evidence, PluginExecutionContext context, IConversationTurnLease lease, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task RecordApprovalEvidenceAsync(string id, string turnId, Guid approvalId, PluginExecutionContext context, IConversationTurnLease lease, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<ConversationRecord> SaveAsync(ConversationRecord record, long expectedVersion, CancellationToken cancellationToken = default)
     {
         _records[record.ConversationId] = record;
         return Task.FromResult(record);
     }
-    public Task<ConversationRecord> SaveTurnAsync(ConversationRecord record, IReadOnlyList<ConversationMessage> messages, long expectedVersion, int maxTokens, PluginExecutionContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<ConversationRecord> SaveTurnAsync(ConversationRecord record, IReadOnlyList<ConversationMessage> messages, long expectedVersion, int maxTokens, PluginExecutionContext context, IConversationTurnLease lease, ITextTokenCounter tokenCounter, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<bool> DeleteAsync(string id, PluginExecutionContext context, CancellationToken cancellationToken = default) =>
         Task.FromResult(Owned(id, context, out _) && _records.TryRemove(id, out _));
 }

@@ -75,23 +75,39 @@ public sealed class AgentToolFunction : IAssistantTool
     public ToolDescriptor Descriptor { get; }
 
     /// <summary>Executes model-provided arguments only through the guarded pipeline.</summary>
-    public async Task<ToolExecutionRecord> InvokeAsync(
-        JsonElement arguments,
-        CancellationToken cancellationToken = default)
+    public Task<ToolExecutionRecord> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken = default) =>
+        InvokeCoreAsync(arguments, null, cancellationToken);
+
+    public Task<ToolExecutionRecord> InvokeAsync(JsonElement arguments, string providerCallId, CancellationToken cancellationToken = default)
+    {
+        ToolExecutionRecord.ValidateProviderCallId(providerCallId);
+        return InvokeCoreAsync(arguments, providerCallId, cancellationToken);
+    }
+
+    private async Task<ToolExecutionRecord> InvokeCoreAsync(JsonElement arguments, string? providerCallId, CancellationToken cancellationToken)
     {
         var invocationId = Guid.NewGuid();
         var result = await _pipeline.ExecuteAsync(
             new ToolInvocation(invocationId, Name, arguments, _conversationId),
             _context,
             cancellationToken);
-        return new ToolExecutionRecord(Name, result, invocationId);
+        return new ToolExecutionRecord(Name, result, invocationId, providerCallId);
     }
 
     /// <summary>Passes raw model arguments through bounded parsing and the same guarded pipeline.</summary>
-    public async Task<ToolExecutionRecord> InvokeRawAsync(ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken = default)
+    public Task<ToolExecutionRecord> InvokeRawAsync(ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken = default) =>
+        InvokeRawCoreAsync(arguments, null, cancellationToken);
+
+    public Task<ToolExecutionRecord> InvokeRawAsync(ReadOnlyMemory<byte> arguments, string providerCallId, CancellationToken cancellationToken = default)
+    {
+        ToolExecutionRecord.ValidateProviderCallId(providerCallId);
+        return InvokeRawCoreAsync(arguments, providerCallId, cancellationToken);
+    }
+
+    private async Task<ToolExecutionRecord> InvokeRawCoreAsync(ReadOnlyMemory<byte> arguments, string? providerCallId, CancellationToken cancellationToken)
     {
         var invocationId = Guid.NewGuid();
         var result = await _pipeline.ExecuteRawAsync(invocationId, Name, arguments, _conversationId, _context, cancellationToken);
-        return new ToolExecutionRecord(Name, result, invocationId);
+        return new ToolExecutionRecord(Name, result, invocationId, providerCallId);
     }
 }

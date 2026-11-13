@@ -1,12 +1,12 @@
 # XrmAgent review and manual implementation plan
 
-Review date: 3 November 2026. Scope: the architecture from the beginning through section 8, with a development path for the remaining sections. The findings below describe the review snapshot. Phases 0–3 now add read-only guards, schema and result limits, safer configuration and HTTP/SSE projections, and local integration tests. The phase 4 token-capacity regression remains explicitly skipped. The runtime, registry, durable stores and Dataverse integration are still unfinished; durable interruption status remains phase 4 work.
+Review date: 3 November 2026. Scope: the architecture from the beginning through section 8, with a development path for the remaining sections. The findings and tables below describe the historical review snapshot. Phases 0–3 added read-only guards, schema/result limits, safer configuration and HTTP/SSE projections. Phase 4 adds typed turns, linked deadlines, a fenced local SQLite store with a recovery journal, bounded extractive summaries and a provider request-budget gate. Its production exit still depends on a real provider adapter/tokenizer and a production distributed store. Phase 5 adds an explicitly approved static registry and scoped invoker; the production catalog is empty. See [the phase 4–5 guide](docs/conversation-and-registry.md) for details and remaining work.
 
 The examples below are small teaching slices, not a complete patch. Examples introducing new types or methods are labelled as design sketches; adapt them to the pinned package APIs and add the tests described with each phase.
 
 ## 1. What is implemented?
 
-| Architecture area | Current state | What that establishes |
+| Architecture area | State at review | What that established |
 | --- | --- | --- |
 | 1–4: boundaries and projects | Project references and the basic layer separation exist. The root layout intentionally differs from the proposed `src/` layout. | The solution compiles; it does not yet run a usable agent. SDK and central package pinning are still proposed. |
 | 5: Core contracts | Most ports, descriptors and context models exist. Descriptors snapshot their schemas, and caller context is separate from model arguments. | The boundary is a useful starting point, but transcript content, call correlation and write recovery are incomplete. |
@@ -37,7 +37,7 @@ Other useful observations: authorization is rechecked during routing and again i
 
 ## 3. Evidence and limits
 
-Executed against the current checkout:
+Executed at the original review snapshot:
 
 ```text
 dotnet build XrmAgent.slnx --no-restore --verbosity minimal
@@ -57,7 +57,7 @@ Work in small commits. Each phase lists a deliverable, suggested files, and a te
 
 **Goal:** make it easy to tell which behavior is implemented and reproduce regressions.
 
-**Implementation status:** SDK 10.0.401 is recorded in `global.json`; `README.md` documents setup and package-version policy; `docs/api-contract.md` records the HTTP/SSE contract. The four earlier boundary regressions were run and confirmed to fail before being tracked as skipped; phase 2 has since fixed and re-enabled three. The token-capacity case remains skipped for phase 4. The earlier routing regression is active and passing. Core and Registry test projects are deferred until their implementations need them.
+**Implementation status:** SDK 10.0.401 is recorded in `global.json`; `README.md` documents setup and package-version policy; `docs/api-contract.md` records the HTTP/SSE contract. All four previously identified boundary regressions are active, including the phase 4 token-capacity case. The routing regression is active and passing. A Registry test project now covers discovery and invocation.
 
 1. Record the SDK version in `global.json` after selecting the team's installed/supported version. Pin related packages consistently; review whether central package management is useful. Add a short `README` with setup, configuration and commands.
 2. Create focused Core, Registry and API test projects as needed. Keep the existing Router and AgentFramework tests. Preserve the architecture's dated review as historical, but add a current status note for the fixed references and hint forwarding.
@@ -146,9 +146,9 @@ Call this before `ValidateValue` and canonicalization. It does not itself implem
 
 **Files:** `EnvConfig`, legacy `Utils`, `HttpExecutionContextAccessor`, `JwtAuthenticationOptions`, API endpoints/middleware, API integration tests.
 
-**Implementation status:** legacy saves are disabled, serialization excludes secrets, and an environment-variable reference resolver is available; see `docs/legacy-configuration-migration.md`. JWT issuer/audience/signature/lifetime and claims are checked, public HTTP/SSE projections use the same string-enum conventions, page/body limits and 404/409 mappings are in place, and readiness remains 503 while services are placeholders. In-memory HTTP tests use locally signed tokens and fake services; they do not prove a real identity provider or durable persistence. Persisting an interrupted-turn status still requires the phase 4 store contract.
+**Implementation status:** legacy saves are disabled, serialization excludes secrets, and an environment-variable reference resolver is available; see `docs/legacy-configuration-migration.md`. JWT issuer/audience/signature/lifetime and claims are checked, public HTTP/SSE projections use the same string-enum conventions, page/body limits and 404/409 mappings are in place, and readiness remains 503 while services are placeholders. In-memory HTTP tests use locally signed tokens and fake services; they do not prove a real identity provider or durable persistence. The phase 4 store contract now describes interruption status, but no durable implementation exists.
 
-**Verification:** the solution builds, and 141 tests pass with one phase 4 regression skipped. HTTP tests cover locally signed valid and invalid JWTs, environment-scoped policy claims, owner isolation, public approvals, bounded request bodies and SSE failures. No live identity provider, Dataverse environment or durable store was used.
+**Verification at the phase 3 checkpoint:** 141 tests passed with one phase 4 regression skipped. HTTP tests cover locally signed valid and invalid JWTs, environment-scoped policy claims, owner isolation, public approvals, bounded request bodies and SSE failures. No live identity provider, Dataverse environment or durable store was used.
 
 1. Replace legacy persistence with a dedicated non-secret DTO containing configuration and secret *references*. Resolve secrets in Infrastructure through the chosen secret store. Do not serialize the old key or decrypted getters. Plan a safe migration of existing files; use authenticated encryption and a separately managed key if local encrypted data is required. Fix or retire the Base64 helper rather than silently breaking existing files.
 2. Choose an identity provider and document how tenant, caller, environment and policies are issued and verified. Reject missing/empty claims and unauthorized environments. Integration-test authenticated, unauthenticated, expired, wrong-audience, wrong-issuer and cross-owner/environment calls.
@@ -175,6 +175,8 @@ In SSE, serialize an explicitly constructed API event DTO containing this projec
 ### Phase 4 — Complete conversation, timing and content contracts
 
 **Files:** Core conversation/runtime DTOs, `ConversationService`, `ConversationContextWindowBuilder`, `SessionSerializer`, `XrmAssistantService`, options and tests.
+
+**Implementation status:** Typed text, displayable summaries, tool calls/results and refusals round-trip with turn/message/part IDs. Completed and interrupted/failed/timed-out statuses, monotonic sequence allocation, tokenizer identity, complete-turn selection, a linked deadline, bounded extractive summaries, a local SQLite store and a renewable fenced lease have local tests. The store journals started turns and minimal tool evidence, and recovers an abandoned journal after a worker is killed. The overflow regression is active. The Azure Responses transport prepares immutable normal/streaming payloads and applies output and byte limits. At the user's request, full-request input token checks are temporarily disabled by default; re-enable them after verifying a complete-request counter. A local HTTP simulation exercises the transport. No real runtime or verified provider tokenizer uses it yet; SQLite is development-only and not a distributed production store. See [the phase 4–5 guide](docs/conversation-and-registry.md) for migration and remaining obligations. The full production exit condition below is not yet met.
 
 1. Add ordered content parts and output messages as in architecture section 5.6.1: text, tool call/result with stable call ID, refusal and provider-displayable reasoning summary. Add other media only when the selected adapter actually supports them. Keep legacy answer/text projections where required and version the persistence/API shape. Never expose hidden reasoning or opaque provider state.
 2. Add a turn ID, completion/interruption status and a monotonic `NextMessageSequence` separate from retained message count. Append the user entry, ordered runtime output and session update atomically. Permit valid approval-only or refusal-only output. Persist interrupted turn status and known tool evidence without presenting it as a completed answer.
@@ -206,6 +208,8 @@ Streaming requires the token to remain alive for the entire async enumeration; p
 ### Phase 5 — Implement the section 9 registry
 
 **Files:** `XrmAgent.Registry/*`, Core descriptor/attribute contracts, a new `Tests/XrmAgent.Registry.Tests`, API composition root.
+
+**Implementation status:** A code-owned, versioned manifest approves statically referenced plugin instances and types. Startup validates metadata, methods, schemas, duplicate names and scoped registrations; the API validates DI on build. Exact-name immutable lookup and a scoped invoker are wired, with no approved production plugins. Tests run one approved read through the guarded pipeline and check that writes remain blocked. File-based discovery/loading is deliberately not implemented. See [the phase 4–5 guide](docs/conversation-and-registry.md).
 
 1. Start with static project references and an explicit approved catalog, as recommended in section 13.1. Define a versioned manifest and check plugin ID, version, assembly identity, entry point, categories, tags and host contract version. If file paths/hashes are used, resolve canonical paths under controlled deployment directories and verify the loaded artifact, including dependency resolution. In-process plugins are trusted code; a manifest is not a sandbox.
 2. Discover only public, explicitly attributed methods from approved plugin types. Reject duplicate plugin IDs/tool names, inconsistent manifest/`Describe()` metadata, unsupported signatures or return types, open generics, ambiguous overloads, missing descriptions/policies and incompatible schema. Require explicit read/write classification and fail startup for invalid policy. One migration option is an `Unspecified = -1` enum value, retaining existing `Read = 0` and `Write = 1` numeric values, and making the attribute default `Unspecified`; reject it at discovery. Review methods and credentials too: an incorrectly declared read can still perform a write.
@@ -247,9 +251,11 @@ This sketch relies on catalog validation for duplicate plugin IDs, descriptor/sc
 
 **Files:** Infrastructure `AI/*`, new AgentFramework `Runtime/AgentFrameworkAssistantRuntime.cs`, framework/provider packages and runtime tests.
 
+**Provider selection:** Azure OpenAI Responses v1, deployment `gpt-6.1-terra`, model version `2026-10-26`, with API-key authentication. A single harmless live text request succeeded with the temporary input-budget bypass. Microsoft documents the model limits, but exact Azure input counting and real tool/streaming behavior still need verification. The real tokenizer, tool continuation and runtime are not connected. Local tests and the Postman simulation do not use Azure credentials.
+
 1. Choose and pin compatible .NET, Microsoft Agent Framework, `Microsoft.Extensions.AI` and provider SDK versions. Check the official documentation and package APIs for those exact versions. Declare supported endpoint, model/deployment, authentication, streaming, tool-calling and context/output capabilities. Keep secrets outside committed config; callers cannot choose arbitrary endpoints.
 2. In Infrastructure construct the approved provider-backed `IChatClient` and an appropriate verified tokenizer. Verify configured capacity with widened arithmetic. Do not claim that configuration alone proves actual provider support; run a controlled capability test for each endpoint.
-3. In AgentFramework build an adapter from each request-bound `IAssistantTool` to the pinned framework's function type, preserving name, description and JSON schema. The function invokes `IAssistantTool.InvokeAsync`, which goes through the pipeline; never call the reflection invoker directly. Let the framework own the function-calling loop.
+3. In AgentFramework build an adapter from each request-bound `IAssistantTool` to the pinned framework's function type, preserving name, description and JSON schema. Pass the provider call ID to the guarded `IAssistantTool` overload so it is journaled before returning; never call the reflection invoker directly. Let the framework own the function-calling loop.
 4. Load `Prompts/XrmAssistantInstructions.md` as a maintained resource, combine it with minimal trusted environment metadata, and count the resulting instructions. Map supported SDK content to typed Core results/events; preserve call IDs and canonical completion. Apply model output limits and per-request prompt checks.
 5. First use a deterministic fake `IChatClient`: assert schema preservation, one model-requested call reaching the pipeline, cancellation, a denied invocation, tool output, typed output and stream completion. Then run a separately configured, test-safe provider smoke test. For executing code against an unavailable, billable or side-effecting upstream, use a suitable local service simulation and report that evidence separately from a live test.
 
@@ -261,7 +267,7 @@ var function = CreateFrameworkFunction(
     name: tool.Descriptor.Name,
     description: tool.Descriptor.Description,
     schema: tool.Descriptor.ArgumentSchema,
-    invoke: (json, ct) => tool.InvokeAsync(json, ct));
+    invoke: (json, providerCallId, ct) => tool.InvokeRawAsync(json, providerCallId, ct));
 ```
 
 **Exit:** fake-client tests prove the framework calls the guarded function with its real schema; a controlled provider smoke test establishes the configured endpoint's actual supported behavior. No custom duplicate model/tool loop is introduced.

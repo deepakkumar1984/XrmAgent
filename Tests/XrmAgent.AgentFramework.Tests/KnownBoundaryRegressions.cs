@@ -37,7 +37,7 @@ public sealed class KnownBoundaryRegressions
         Assert.Throws<ArgumentOutOfRangeException>(() => new AgentOptions { MaxToolResultBytes = 10 }.Validate());
     }
 
-    [Fact(Skip = "Phase 4: token-capacity arithmetic has not yet been widened.")]
+    [Fact]
     public void TokenCapacityCheckRejectsIntegerOverflow()
     {
         var options = new ConversationContextOptions

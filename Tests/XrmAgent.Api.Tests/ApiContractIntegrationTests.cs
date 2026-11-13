@@ -93,9 +93,12 @@ public sealed class ApiContractIntegrationTests : IDisposable
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         Assert.Equal("Pending", root.GetProperty("pendingApprovals")[0].GetProperty("decision").GetString());
+        Assert.Equal("Completed", root.GetProperty("completionStatus").GetString());
+        Assert.Equal("Refusal", root.GetProperty("messages")[0].GetProperty("parts")[0].GetProperty("kind").GetString());
         var execution = root.GetProperty("executionResults")[0];
         Assert.Equal("security_get_roles", execution.GetProperty("toolName").GetString());
         Assert.Equal("c04ce338-6a78-46de-9b5f-03dce276bdc4", execution.GetProperty("invocationId").GetString());
+        Assert.Equal("c04ce338-6a78-46de-9b5f-03dce276bdc4", execution.GetProperty("callId").GetString());
         Assert.Equal("Success", execution.GetProperty("result").GetProperty("status").GetString());
     }
 
@@ -133,6 +136,7 @@ public sealed class ApiContractIntegrationTests : IDisposable
     [Theory]
     [InlineData("missing", HttpStatusCode.NotFound)]
     [InlineData("busy", HttpStatusCode.Conflict)]
+    [InlineData("timeout", HttpStatusCode.GatewayTimeout)]
     [InlineData("unexpected", HttpStatusCode.InternalServerError)]
     public async Task ChatErrorsHaveSafeStatusesAndBodies(string message, HttpStatusCode expected)
     {
@@ -151,6 +155,9 @@ public sealed class ApiContractIntegrationTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("event: approvalRequired", stream);
         Assert.Contains("event: toolResult", stream);
+        Assert.Contains("event: content", stream);
+        Assert.Contains("\"kind\":\"ThinkingSummary\"", stream);
+        Assert.Contains("\"messageId\":\"message-1\"", stream);
         Assert.Contains("event: completed", stream);
         Assert.Contains("\"decision\":\"Pending\"", stream);
         Assert.Contains("\"toolName\":\"security_get_roles\"", stream);
@@ -165,6 +172,9 @@ public sealed class ApiContractIntegrationTests : IDisposable
         Assert.Contains("event: error", failedStream);
         Assert.Contains("\"code\":\"stream_failed\"", failedStream);
         Assert.DoesNotContain("SENSITIVE_EXCEPTION_TEXT", failedStream);
+
+        var timeout = await _client.PostAsJsonAsync("/api/chat/stream", new { message = "timeout-after", environmentId = "env-a" });
+        Assert.Contains("\"code\":\"turn_timeout\"", await timeout.Content.ReadAsStringAsync());
 
         var before = await _client.PostAsJsonAsync("/api/chat/stream", new { message = "fail-before", environmentId = "env-a" });
         Assert.Equal(HttpStatusCode.InternalServerError, before.StatusCode);

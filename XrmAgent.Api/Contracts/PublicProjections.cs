@@ -18,6 +18,7 @@ internal static class PublicProjections
     {
         ToolName = execution.ToolName,
         InvocationId = execution.InvocationId,
+        CallId = execution.ProviderCallId,
         Result = sanitizer.Sanitize(execution.Result)
     };
 
@@ -27,6 +28,8 @@ internal static class PublicProjections
         ConversationId = response.ConversationId,
         ExecutionResults = response.ExecutionResults.Select(execution => Execution(execution, sanitizer)).ToArray(),
         PendingApprovals = response.PendingApprovals.Select(Approval).ToArray(),
+        Messages = response.Messages,
+        CompletionStatus = response.CompletionStatus,
         CorrelationId = correlationId
     };
 }
